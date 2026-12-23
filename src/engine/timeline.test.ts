@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExerciseConfig } from '../types';
-import { UNLIMITED_MEDITATION } from '../types';
+import { DEFAULT_CONFIG, UNLIMITED_MEDITATION } from '../types';
 import {
   buildTimeline,
   resolveRetention,
@@ -11,6 +11,7 @@ import {
 } from './timeline';
 
 const baseConfig: ExerciseConfig = {
+  ...DEFAULT_CONFIG,
   rounds: 2,
   breathsPerRound: 3,
   breathPaceMs: 2000,

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { Phase } from '../types';
+import type { FinalMode, Phase } from '../types';
 import { formatClock } from '../format';
 import './BreathingCircle.css';
 
@@ -11,6 +11,7 @@ interface Props {
   /** Duração do segmento atual em s; Infinity = fase livre (count-up). */
   segmentDuration: number;
   breathPaceMs: number;
+  finalMode?: FinalMode;
   paused?: boolean;
   /** Quando presente, o orbe vira um alvo grande e tocável (apnéia livre). */
   onTap?: () => void;
@@ -50,12 +51,15 @@ export default function BreathingCircle({
   seconds,
   segmentDuration,
   breathPaceMs,
+  finalMode = 'meditation',
   paused = false,
   onTap,
 }: Props) {
   const isBreathing = phase === 'BREATHING_INHALE' || phase === 'BREATHING_EXHALE';
   const isFree = !Number.isFinite(segmentDuration);
   const showTimer = TIMED.includes(phase);
+  const isPowerNap = phase === 'MEDITATION' && finalMode === 'powernap';
+  const isWaking = isPowerNap && !isFree && segmentDuration >= 30 && seconds <= 28;
 
   // Anel: respirações feitas no round, ou tempo restante da fase
   let progress = 0;
@@ -67,6 +71,13 @@ export default function BreathingCircle({
   // O anel remonta ao trocar de fase (sem animar do valor anterior),
   // mas não a cada respiração — aí ele avança suavemente.
   const ringKey = isBreathing ? 'breathing' : phase;
+
+  let label = LABELS[phase];
+  let sublabel = onTap ? 'toque no círculo quando precisar respirar' : SUBLABELS[phase];
+  if (isPowerNap) {
+    label = isWaking ? 'Despertando' : 'Power Nap';
+    sublabel = isWaking ? 'volte aos poucos, sem pressa' : 'solte o corpo e descanse';
+  }
 
   const stage = (
     <>
@@ -115,10 +126,8 @@ export default function BreathingCircle({
         <div className="orb-stage">{stage}</div>
       )}
       <div className="breathing-info">
-        <div className="breathing-label">{LABELS[phase]}</div>
-        <div className="breathing-sublabel">
-          {onTap ? 'toque no círculo quando precisar respirar' : SUBLABELS[phase]}
-        </div>
+        <div className="breathing-label">{label}</div>
+        <div className="breathing-sublabel">{sublabel}</div>
       </div>
     </div>
   );

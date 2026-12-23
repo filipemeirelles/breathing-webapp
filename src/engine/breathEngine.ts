@@ -1,4 +1,4 @@
-import type { ExerciseConfig, Phase } from '../types';
+import type { ExerciseConfig, FinalMode, FinalSoundscape, MilestoneStyle, NapAudioMode, Phase } from '../types';
 import {
   buildTimeline,
   resolveRetention,
@@ -15,7 +15,15 @@ import {
  * para permitir testes com relógio falso.
  */
 /** Locuções disponíveis. Arquivos ausentes são ignorados pela saída de áudio. */
-export type VoiceCue = 'inhale' | 'exhale' | 'hold' | 'deep' | 'release' | 'prepare';
+export type VoiceCue = 'inhale' | 'exhale' | 'hold' | 'deep' | 'release' | 'prepare' | 'last3';
+
+export interface FinalPhaseAudioOptions {
+  mode: FinalMode;
+  soundscape: FinalSoundscape;
+  napAudio: NapAudioMode;
+  /** Duração total da fase final em segundos (Infinity se sem limite). */
+  durationSec: number;
+}
 
 export interface AudioSink {
   /** AudioContext.currentTime, em segundos. */
@@ -24,6 +32,16 @@ export interface AudioSink {
   scheduleBreath(type: 'inhale' | 'exhale' | 'recovery', atTime: number, durationSec: number): void;
   /** Locução ("Inspira", "Expira"...) tocando no instante `atTime`. */
   scheduleVoice(cue: VoiceCue, atTime: number): void;
+  /** Marco sonoro de contagem durante as respirações (ex.: 10, 20, 30...). */
+  scheduleMilestone?(breath: number, style: MilestoneStyle, atTime: number): void;
+  /** Aviso sonoro distinto para as últimas 3 respirações do round. */
+  scheduleLastBreaths?(atTime: number): void;
+  /** Tigela de entrada na apnéia (distinta do aviso de últimas 3 respirações). */
+  scheduleApneaStart?(atTime: number): void;
+  /** Configura a transição sonora da fase final (Meditação ou Power Nap). */
+  enterFinalPhase?(options: FinalPhaseAudioOptions, atTime: number): void;
+  /** Toque de despertar progressivo do Power Nap (etapas 1, 2 e 3 crescentes). */
+  scheduleWakeChime?(atTime: number, stage: 1 | 2 | 3): void;
   /** `closing` = gongo de encerramento, mais suave que o de abertura. */
   scheduleGong(atTime: number, closing?: boolean): void;
   scheduleChime(atTime: number): void;
@@ -59,7 +77,7 @@ const LOOKAHEAD_VISIBLE_SEC = 0.2;
 const LOOKAHEAD_HIDDEN_SEC = 2.5;
 const SCHEDULER_INTERVAL_MS = 25;
 const START_DELAY_SEC = 0.1;
-/** Chime de aviso quando faltam 3 respirações para o fim do round. */
+/** Aviso quando faltam 3 respirações para o fim do round. */
 const LAST_BREATHS_WARNING = 3;
 /** Quantos bipes antes do fim de uma fase cronometrada. */
 const COUNTDOWN_TICKS = 3;
@@ -326,6 +344,27 @@ export class BreathEngine {
     }
   }
 
+  /** Despertar progressivo em 3 etapas nos últimos instantes do Power Nap. */
+  private schedulePowerNapWake(seg: Segment) {
+    if (!Number.isFinite(seg.end)) return;
+    const dur = seg.end - seg.start;
+    if (this.sink.scheduleWakeChime) {
+      if (dur >= 60) {
+        this.sink.scheduleWakeChime(seg.end - 26, 1);
+        this.sink.scheduleWakeChime(seg.end - 14, 2);
+        this.sink.scheduleWakeChime(seg.end - 3, 3);
+      } else if (dur >= 10) {
+        this.sink.scheduleWakeChime(seg.end - dur * 0.35, 1);
+        this.sink.scheduleWakeChime(seg.end - dur * 0.2, 2);
+        this.sink.scheduleWakeChime(seg.end - Math.max(1, dur * 0.05), 3);
+      } else {
+        this.sink.scheduleWakeChime(Math.max(seg.start, seg.end - 1), 3);
+      }
+    } else {
+      this.sink.scheduleGong(seg.end, true);
+    }
+  }
+
   /** A locução vale para esta fase? `breath` só importa nas respirações ativas. */
   private voiceOn(breath?: number): boolean {
     const mode = this.cfg.voice;
@@ -341,21 +380,43 @@ export class BreathEngine {
         if (this.voiceOn()) this.sink.scheduleVoice('prepare', seg.start);
         this.scheduleCountdown(seg);
         break;
-      case 'BREATHING_INHALE':
-        if (this.voiceOn(seg.breath)) this.sink.scheduleVoice('inhale', seg.start);
+      case 'BREATHING_INHALE': {
+        const isMilestone =
+          this.cfg.milestoneInterval > 0 &&
+          seg.breath % this.cfg.milestoneInterval === 0 &&
+          seg.breath < this.cfg.breathsPerRound;
+        const milestoneUsesVoice =
+          isMilestone && (this.cfg.milestoneStyle === 'voice' || this.cfg.milestoneStyle === 'both');
+        const isLastBreaths =
+          this.cfg.breathsPerRound > LAST_BREATHS_WARNING &&
+          seg.breath === this.cfg.breathsPerRound - (LAST_BREATHS_WARNING - 1);
+
+        // Evita sobrepor "Inspira" com a locução numérica do marco (ex.: "Dez").
+        if (!milestoneUsesVoice && this.voiceOn(seg.breath)) {
+          this.sink.scheduleVoice('inhale', seg.start);
+        }
         this.sink.scheduleBreath('inhale', seg.start, dur);
         if (seg.breath === 1) this.sink.setAmbience('breathing', seg.start);
-        if (seg.breath === this.cfg.breathsPerRound - (LAST_BREATHS_WARNING - 1)) {
-          this.sink.scheduleChime(seg.start);
+        if (isMilestone) {
+          this.sink.scheduleMilestone?.(seg.breath, this.cfg.milestoneStyle, seg.start);
+        }
+        if (isLastBreaths) {
+          if (this.sink.scheduleLastBreaths) this.sink.scheduleLastBreaths(seg.start);
+          else this.sink.scheduleChime(seg.start);
+          if (!milestoneUsesVoice && this.voiceOn()) {
+            this.sink.scheduleVoice('last3', seg.start);
+          }
         }
         break;
+      }
       case 'BREATHING_EXHALE':
         if (this.voiceOn(seg.breath)) this.sink.scheduleVoice('exhale', seg.start);
         this.sink.scheduleBreath('exhale', seg.start, dur);
         break;
       case 'APNEA':
         if (this.voiceOn()) this.sink.scheduleVoice('hold', seg.start);
-        this.sink.scheduleChime(seg.start);
+        if (this.sink.scheduleApneaStart) this.sink.scheduleApneaStart(seg.start);
+        else this.sink.scheduleChime(seg.start);
         this.sink.setAmbience('hold', seg.start);
         this.scheduleCountdown(seg);
         break;
@@ -372,9 +433,22 @@ export class BreathEngine {
         this.sink.scheduleBreath('exhale', seg.start, dur);
         break;
       case 'MEDITATION':
-        this.sink.scheduleGong(seg.start);
+        this.sink.enterFinalPhase?.(
+          {
+            mode: this.cfg.finalMode,
+            soundscape: this.cfg.finalSoundscape,
+            napAudio: this.cfg.napAudio,
+            durationSec: dur,
+          },
+          seg.start,
+        );
         this.sink.setAmbience('meditation', seg.start);
-        if (Number.isFinite(seg.end)) this.sink.scheduleGong(seg.end, true);
+        if (this.cfg.finalMode === 'powernap') {
+          this.schedulePowerNapWake(seg);
+        } else {
+          this.sink.scheduleGong(seg.start);
+          if (Number.isFinite(seg.end)) this.sink.scheduleGong(seg.end, true);
+        }
         break;
       default:
         break;

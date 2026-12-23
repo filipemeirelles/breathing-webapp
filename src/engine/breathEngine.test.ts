@@ -1,16 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExerciseConfig } from '../types';
+import type { ExerciseConfig, MilestoneStyle } from '../types';
 import { DEFAULT_CONFIG } from '../types';
-import { BreathEngine, type AudioSink, type EngineEvent, type VoiceCue } from './breathEngine';
+import {
+  BreathEngine,
+  type AudioSink,
+  type EngineEvent,
+  type FinalPhaseAudioOptions,
+  type VoiceCue,
+} from './breathEngine';
+
+interface SinkCall {
+  kind: string;
+  at: number;
+  final?: boolean;
+  cue?: VoiceCue;
+  closing?: boolean;
+  breath?: number;
+  style?: MilestoneStyle;
+  stage?: 1 | 2 | 3;
+  finalOpts?: FinalPhaseAudioOptions;
+}
 
 /** Relógio de áudio falso: o teste avança `t` e chama o agendador à mão. */
 function makeSink() {
-  const calls: { kind: string; at: number; final?: boolean; cue?: VoiceCue; closing?: boolean }[] = [];
+  const calls: SinkCall[] = [];
   let t = 0;
   const sink: AudioSink = {
     now: () => t,
     scheduleBreath: (type, at) => calls.push({ kind: type, at }),
     scheduleVoice: (cue, at) => calls.push({ kind: 'voice', at, cue }),
+    scheduleMilestone: (breath, style, at) => calls.push({ kind: 'milestone', at, breath, style }),
+    scheduleLastBreaths: (at) => calls.push({ kind: 'lastBreaths', at }),
+    scheduleApneaStart: (at) => calls.push({ kind: 'apneaStart', at }),
+    enterFinalPhase: (finalOpts, at) => calls.push({ kind: 'enterFinal', at, finalOpts }),
+    scheduleWakeChime: (at, stage) => calls.push({ kind: 'wake', at, stage }),
     scheduleGong: (at, closing) => calls.push({ kind: 'gong', at, closing }),
     scheduleChime: (at) => calls.push({ kind: 'chime', at }),
     scheduleTick: (at, final) => calls.push({ kind: 'tick', at, final }),
@@ -93,10 +116,66 @@ describe('BreathEngine voice guide', () => {
   });
 });
 
-describe('BreathEngine meditation gongs', () => {
-  it('opens with a normal gong and closes with a softer one', () => {
+describe('BreathEngine counting milestones and distinct phase signals', () => {
+  it('triggers milestones every 10 breaths (excluding final breath) and separates last-3 from apnea', () => {
     const { sink, calls, setTime } = makeSink();
-    const engine = new BreathEngine(sink, { ...config, meditationSeconds: 5 });
+    const engine = new BreathEngine(sink, {
+      ...config,
+      breathsPerRound: 30,
+      breathPaceMs: 500,
+      milestoneInterval: 10,
+      milestoneStyle: 'bell',
+      voice: 'off',
+    });
+    engine.start();
+    runTo(engine, setTime, 60);
+
+    const milestones = calls.filter((c) => c.kind === 'milestone');
+    expect(milestones.map((m) => m.breath)).toEqual([10, 20]);
+    expect(milestones.every((m) => m.style === 'bell')).toBe(true);
+
+    // Últimas 3 respirações e entrada da apneia usam sinais distintos
+    expect(calls.filter((c) => c.kind === 'lastBreaths')).toHaveLength(1);
+    expect(calls.filter((c) => c.kind === 'apneaStart')).toHaveLength(1);
+  });
+
+  it('suppresses inhale voice on milestone breaths when milestone uses voice', () => {
+    const { sink, calls, setTime } = makeSink();
+    const engine = new BreathEngine(sink, {
+      ...config,
+      breathsPerRound: 15,
+      breathPaceMs: 500,
+      milestoneInterval: 5,
+      milestoneStyle: 'voice',
+      voice: 'always',
+    });
+    engine.start();
+    runTo(engine, setTime, 40);
+
+    const milestones = calls.filter((c) => c.kind === 'milestone');
+    expect(milestones.map((m) => m.breath)).toEqual([5, 10]);
+    // 15 respirações - 2 marcos vocais (5 e 10) = 13 "inhale"
+    expect(calls.filter((c) => c.kind === 'voice' && c.cue === 'inhale')).toHaveLength(13);
+  });
+
+  it('skips milestones when milestoneInterval is 0', () => {
+    const { sink, calls, setTime } = makeSink();
+    const engine = new BreathEngine(sink, {
+      ...config,
+      breathsPerRound: 20,
+      breathPaceMs: 500,
+      milestoneInterval: 0,
+    });
+    engine.start();
+    runTo(engine, setTime, 40);
+    expect(calls.filter((c) => c.kind === 'milestone')).toHaveLength(0);
+  });
+});
+
+describe('BreathEngine meditation and power nap', () => {
+  it('opens with a normal gong and closes with a softer one in meditation mode', () => {
+    const { sink, calls, setTime } = makeSink();
+    const engine = new BreathEngine(sink, { ...config, meditationSeconds: 5, finalMode: 'meditation' });
     engine.start();
     runTo(engine, setTime, 40);
     const gongs = calls.filter((c) => c.kind === 'gong');
@@ -104,6 +183,35 @@ describe('BreathEngine meditation gongs', () => {
     expect(gongs[0].closing).toBeFalsy();
     expect(gongs[1].closing).toBe(true);
     expect(gongs[1].at - gongs[0].at).toBeCloseTo(5, 1);
+  });
+
+  it('uses enterFinalPhase and 3-stage progressive wake chimes in powernap mode without harsh gongs', () => {
+    const { sink, calls, setTime } = makeSink();
+    const engine = new BreathEngine(sink, {
+      ...config,
+      meditationSeconds: 120,
+      finalMode: 'powernap',
+      finalSoundscape: 'cocoon',
+      napAudio: 'binaural_bilateral',
+    });
+    engine.start();
+    runTo(engine, setTime, 150);
+
+    expect(calls.filter((c) => c.kind === 'gong')).toHaveLength(0);
+    const finalEntries = calls.filter((c) => c.kind === 'enterFinal');
+    expect(finalEntries).toHaveLength(1);
+    expect(finalEntries[0].finalOpts).toEqual({
+      mode: 'powernap',
+      soundscape: 'cocoon',
+      napAudio: 'binaural_bilateral',
+      durationSec: 120,
+    });
+
+    const wakes = calls.filter((c) => c.kind === 'wake');
+    expect(wakes.map((w) => w.stage)).toEqual([1, 2, 3]);
+    // Os 3 toques crescentes acontecem nos últimos 26s, 14s e 3s antes do fim
+    expect(wakes[1].at - wakes[0].at).toBeCloseTo(12, 1);
+    expect(wakes[2].at - wakes[1].at).toBeCloseTo(11, 1);
   });
 });
 

@@ -1,17 +1,18 @@
-import type { SessionResult } from '../types';
+import type { FinalMode, SessionResult } from '../types';
 import { formatClock, formatDuration } from '../format';
 import { IconCheck, IconUndo } from '../components/Icons';
 import './Complete.css';
 
 interface Props {
   result: SessionResult;
+  finalMode?: FinalMode;
   /** Melhor retenção do histórico antes desta sessão (0 = primeira). */
   previousBest: number;
   onRepeat: () => void;
   onHome: () => void;
 }
 
-export default function Complete({ result, previousBest, onRepeat, onHome }: Props) {
+export default function Complete({ result, finalMode = 'meditation', previousBest, onRepeat, onHome }: Props) {
   const { rounds, totalSeconds, retentionSeconds, meditationSeconds } = result;
   const best = Math.max(0, ...retentionSeconds);
   const average = retentionSeconds.length
@@ -60,7 +61,7 @@ export default function Complete({ result, previousBest, onRepeat, onHome }: Pro
           {meditationSeconds > 0 && (
             <div className="stat">
               <span className="stat-value">{formatDuration(meditationSeconds)}</span>
-              <span className="stat-label">meditação</span>
+              <span className="stat-label">{finalMode === 'powernap' ? 'power nap' : 'meditação'}</span>
             </div>
           )}
         </div>

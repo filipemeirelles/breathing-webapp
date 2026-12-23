@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { ExerciseConfig, ExerciseState, Phase, SessionResult } from '../types';
+import type { ExerciseConfig, ExerciseState, NapAudioMode, Phase, SessionResult, Soundscape } from '../types';
 import { UNLIMITED_MEDITATION } from '../types';
 import BreathingCircle from '../components/BreathingCircle';
 import RoundProgress from '../components/RoundProgress';
@@ -9,6 +9,7 @@ import {
   getAudioSink,
   onAudioStateChange,
   setAmbienceVolume,
+  setBreathGuide,
   setMuted,
   startBackground,
   stopBackground,
@@ -67,6 +68,23 @@ const PHASE_BADGES: Record<Phase, string> = {
   RECOVERY_RELEASE: 'Recuperação',
   MEDITATION: 'Meditação',
   ALL_COMPLETE: '',
+};
+
+const SOUNDSCAPE_LABELS: Record<Soundscape, string> = {
+  breeze: 'Brisa',
+  ocean: 'Oceano',
+  rain: 'Chuva',
+  drone: 'Ressonância',
+  cocoon: 'Casulo',
+  none: 'Silêncio',
+};
+
+const NAP_AUDIO_LABELS: Record<NapAudioMode, string> = {
+  none: '',
+  binaural_nap: 'Binaural Cochilo',
+  bilateral: 'Bilateral (EMDR)',
+  binaural_bilateral: 'Binaural + Bilateral',
+  isochronic: 'Isocrônico',
 };
 
 /** Tom de cor do fundo/orbe por fase (ver :root[data-tone] em index.css). */
@@ -137,15 +155,13 @@ export default function Exercise({ config, onComplete }: Props) {
         dispatch({ type: 'TICK', seconds: e.seconds });
       }
     });
-    // O SO pode suspender o AudioContext (ex.: tela bloqueada); como todo o
-    // relógio da sessão vive nele, tratamos como pausa e pedimos um toque
-    // para retomar (o gesto é exigido pelo navegador para religar o áudio).
     const unsubscribe = onAudioStateChange((audioState) => {
       if ((audioState === 'suspended' || audioState === 'interrupted') && !engine.isPaused()) {
         void engine.pause();
         dispatch({ type: 'SET_PAUSED', paused: true });
       }
     });
+    setBreathGuide(config.breathGuide);
     startBackground(config.soundscape, config.binaural, config.ambienceVolume);
     engine.start();
     void acquireWakeLock();
@@ -167,9 +183,21 @@ export default function Exercise({ config, onComplete }: Props) {
     delete document.documentElement.dataset.tone;
   }, []);
 
+  const isPowerNap = phase === 'MEDITATION' && config.finalMode === 'powernap';
+  const isWaking = isPowerNap && Number.isFinite(segmentDuration) && segmentDuration >= 30 && seconds <= 28;
+  const dimForNap = isPowerNap && !isWaking && !paused;
+
   const showBreatheButton = phase === 'APNEA' && config.retentionMode === 'countup';
   const showFinishMeditation =
     phase === 'MEDITATION' && config.meditationSeconds === UNLIMITED_MEDITATION;
+  const hasAnyAmbience =
+    config.soundscape !== 'none' ||
+    config.binaural ||
+    (config.meditationSeconds !== 0 && (config.finalSoundscape !== 'none' || config.napAudio !== 'none'));
+  const phaseBadge = isPowerNap ? 'Power Nap' : PHASE_BADGES[phase];
+  const restartLabel = isPowerNap
+    ? 'Recomeçar o power nap'
+    : RESTART_LABELS[phase] ?? RESTART_LABEL_DEFAULT;
 
   function toggleMute() {
     const next = !muted;
@@ -192,7 +220,6 @@ export default function Exercise({ config, onComplete }: Props) {
   function handleFinishEarly() {
     const engine = engineRef.current;
     if (!engine) return;
-    // finishEarly emite 'complete', que leva à tela de resumo.
     void engine.resume();
     engine.finishEarly();
   }
@@ -221,7 +248,6 @@ export default function Exercise({ config, onComplete }: Props) {
     keyHandlerRef.current = (e: KeyboardEvent) => {
       if (e.repeat || e.target instanceof HTMLInputElement) return;
       if (e.key === ' ' || e.key === 'Enter') {
-        // Botões focados já respondem a Enter/Espaço sozinhos
         if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         if (showBreatheButton && !paused) handleBreathe();
@@ -239,6 +265,7 @@ export default function Exercise({ config, onComplete }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Contexto discreto no rodapé para orientar o praticante sem poluir
   const isBreathing = phase === 'BREATHING_INHALE' || phase === 'BREATHING_EXHALE';
   let upNext = '';
   if (isBreathing) {
@@ -246,15 +273,46 @@ export default function Exercise({ config, onComplete }: Props) {
     upNext = config.retentionMode === 'countup'
       ? 'Depois: retenção livre'
       : `Depois: retenção de ${formatDuration(apnea ?? 60)}`;
+  } else if (phase === 'APNEA') {
+    upNext = `Depois: recuperação de ${config.recoveryHoldSeconds}s`;
+  } else if (phase === 'RECOVERY_HOLD' || phase === 'RECOVERY_RELEASE') {
+    if (currentRound + 1 < config.rounds) {
+      upNext = `Próximo: Round ${currentRound + 2} de ${config.rounds}`;
+    } else if (config.meditationSeconds !== 0) {
+      const label = config.finalMode === 'powernap' ? 'Power Nap' : 'Meditação';
+      upNext = config.meditationSeconds === UNLIMITED_MEDITATION
+        ? `Depois: ${label} livre`
+        : `Depois: ${label} de ${formatDuration(config.meditationSeconds)}`;
+    } else {
+      upNext = 'Última etapa da sessão';
+    }
+  } else if (phase === 'MEDITATION') {
+    const activeSc = config.finalSoundscape === 'same' ? config.soundscape : config.finalSoundscape;
+    const parts: string[] = [];
+    if (activeSc !== 'none') parts.push(SOUNDSCAPE_LABELS[activeSc]);
+    if (config.napAudio !== 'none') parts.push(NAP_AUDIO_LABELS[config.napAudio]);
+    upNext = parts.join(' · ');
   }
 
   return (
-    <div className="exercise-page" data-phase={phase}>
+    <div className={`exercise-page${dimForNap ? ' nap-dim' : ''}`} data-phase={phase}>
       <header className="exercise-header">
-        <RoundProgress currentRound={currentRound} totalRounds={config.rounds} />
-        <span className="phase-badge">{PHASE_BADGES[phase]}</span>
+        {phase === 'MEDITATION' ? (
+          <div className="final-stage-meta">
+            <span className="final-stage-title">{isPowerNap ? 'Descanso final' : 'Silêncio final'}</span>
+            <span className="final-stage-sub">{config.rounds} {config.rounds === 1 ? 'round concluído' : 'rounds concluídos'}</span>
+          </div>
+        ) : (
+          <RoundProgress currentRound={currentRound} totalRounds={config.rounds} />
+        )}
+        <span className="phase-badge">{phaseBadge}</span>
         <div className="header-right">
-          <button className="icon-btn mute-btn" onClick={toggleMute} title={muted ? 'Ativar som' : 'Silenciar'}>
+          <button
+            className={`icon-btn mute-btn${muted ? ' is-muted' : ''}`}
+            onClick={toggleMute}
+            title={muted ? 'Ativar som' : 'Silenciar'}
+            aria-pressed={muted}
+          >
             {muted ? <IconMuted /> : <IconSound />}
           </button>
           <button className="icon-btn mute-btn" onClick={handlePauseToggle} title={paused ? 'Continuar' : 'Pausar'}>
@@ -271,6 +329,7 @@ export default function Exercise({ config, onComplete }: Props) {
           seconds={seconds}
           segmentDuration={segmentDuration}
           breathPaceMs={config.breathPaceMs}
+          finalMode={config.finalMode}
           paused={paused}
           onTap={showBreatheButton ? handleBreathe : undefined}
         />
@@ -291,18 +350,23 @@ export default function Exercise({ config, onComplete }: Props) {
           <div className="pause-card">
             <h2 className="pause-title" id="pause-title">Pausado</h2>
             <p className="pause-sub">
-              {PHASE_BADGES[phase]} · round {currentRound + 1} de {config.rounds}
+              {phase === 'MEDITATION'
+                ? phaseBadge
+                : `${phaseBadge} · round ${currentRound + 1} de ${config.rounds}`}
             </p>
             <button className="btn-primary breathe-btn" onClick={handlePauseToggle} autoFocus>
               Continuar
             </button>
             <button className="btn-ghost restart-btn-secondary" onClick={handleRestartPhase}>
               <IconUndo />
-              {RESTART_LABELS[phase] ?? RESTART_LABEL_DEFAULT}
+              {restartLabel}
             </button>
-            {config.soundscape !== 'none' && (
+            {hasAnyAmbience && (
               <label className="pause-volume">
-                <span>Som de fundo</span>
+                <span className="pause-volume-head">
+                  <span>Som de fundo</span>
+                  <span className="pause-volume-val">{Math.round(volume * 100)}%</span>
+                </span>
                 <input
                   type="range"
                   className="slider"

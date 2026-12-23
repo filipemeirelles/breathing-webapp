@@ -1,12 +1,29 @@
-import type { ExerciseConfig, SessionResult, Soundscape, VoiceMode } from './types';
+import type {
+  BreathGuideStyle,
+  ExerciseConfig,
+  FinalMode,
+  FinalSoundscape,
+  MilestoneInterval,
+  MilestoneStyle,
+  NapAudioMode,
+  SessionResult,
+  Soundscape,
+  VoiceMode,
+} from './types';
 import { DEFAULT_CONFIG } from './types';
 
 const CONFIG_KEY = 'breathing.config.v1';
 const HISTORY_KEY = 'breathing.history.v1';
 const HISTORY_LIMIT = 100;
 
-const SOUNDSCAPES: Soundscape[] = ['breeze', 'ocean', 'rain', 'drone', 'none'];
+const SOUNDSCAPES: Soundscape[] = ['breeze', 'ocean', 'rain', 'drone', 'cocoon', 'none'];
+const FINAL_SOUNDSCAPES: FinalSoundscape[] = ['same', ...SOUNDSCAPES];
 const VOICE_MODES: VoiceMode[] = ['always', 'intro', 'off'];
+const BREATH_GUIDES: BreathGuideStyle[] = ['both', 'breath', 'tonal'];
+const MILESTONE_INTERVALS: MilestoneInterval[] = [0, 5, 10];
+const MILESTONE_STYLES: MilestoneStyle[] = ['bell', 'voice', 'both'];
+const FINAL_MODES: FinalMode[] = ['meditation', 'powernap'];
+const NAP_AUDIO_MODES: NapAudioMode[] = ['none', 'binaural_nap', 'bilateral', 'binaural_bilateral', 'isochronic'];
 
 function num(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -27,7 +44,13 @@ export function loadConfig(): ExerciseConfig {
     cfg.rounds = Math.max(1, Math.round(num(cfg.rounds, DEFAULT_CONFIG.rounds)));
     cfg.ambienceVolume = Math.max(0, Math.min(1, num(cfg.ambienceVolume, DEFAULT_CONFIG.ambienceVolume)));
     if (!SOUNDSCAPES.includes(cfg.soundscape)) cfg.soundscape = DEFAULT_CONFIG.soundscape;
+    if (!FINAL_SOUNDSCAPES.includes(cfg.finalSoundscape)) cfg.finalSoundscape = DEFAULT_CONFIG.finalSoundscape;
     if (!VOICE_MODES.includes(cfg.voice)) cfg.voice = DEFAULT_CONFIG.voice;
+    if (!BREATH_GUIDES.includes(cfg.breathGuide)) cfg.breathGuide = DEFAULT_CONFIG.breathGuide;
+    if (!MILESTONE_INTERVALS.includes(cfg.milestoneInterval)) cfg.milestoneInterval = DEFAULT_CONFIG.milestoneInterval;
+    if (!MILESTONE_STYLES.includes(cfg.milestoneStyle)) cfg.milestoneStyle = DEFAULT_CONFIG.milestoneStyle;
+    if (!FINAL_MODES.includes(cfg.finalMode)) cfg.finalMode = DEFAULT_CONFIG.finalMode;
+    if (!NAP_AUDIO_MODES.includes(cfg.napAudio)) cfg.napAudio = DEFAULT_CONFIG.napAudio;
     return cfg;
   } catch {
     return DEFAULT_CONFIG;

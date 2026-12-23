@@ -52,6 +52,7 @@ export default function App() {
     page = (
       <Complete
         result={result}
+        finalMode={config?.finalMode}
         previousBest={previousBest}
         onRepeat={() => void handleRepeat()}
         onHome={handleHome}

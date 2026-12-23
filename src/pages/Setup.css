@@ -143,6 +143,126 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+.preset-chip.featured {
+  grid-column: 1 / -1;
+}
+
+.session-pill-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin-top: -8px;
+}
+
+.session-pill {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.quick-chips {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+
+.quick-chip {
+  min-height: 34px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-chip:hover {
+  color: var(--text);
+}
+
+.quick-chip.active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.details-card {
+  padding: 0;
+  gap: 0;
+}
+
+.details-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  user-select: none;
+}
+
+.details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.details-summary::after {
+  content: '▾';
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  transition: transform 0.2s var(--ease-out);
+  flex-shrink: 0;
+}
+
+.details-card[open] .details-summary::after {
+  transform: rotate(180deg);
+}
+
+.details-title {
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.details-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-left: auto;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 50%;
+}
+
+.details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 20px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.switch-list-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .preset-label {
   font-size: 0.95rem;
   font-weight: 600;
@@ -183,6 +303,39 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.form-card-inner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sub-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  transition: background 0.15s;
+}
+
+.preview-pill:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .form-label {
@@ -301,12 +454,13 @@
 
 .mode-btn {
   min-height: 40px;
-  padding: 0 12px;
+  padding: 4px 10px;
   border-radius: 999px;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   font-weight: 500;
+  line-height: 1.2;
   color: var(--text-muted);
-  transition: background 0.2s, color 0.2s;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
 }
 
 .mode-btn:hover {
@@ -329,12 +483,13 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 0 16px;
+  padding: 6px 14px;
   border: 1px solid var(--border);
 }
 
 .sound-btn svg {
   opacity: 0.55;
+  flex-shrink: 0;
 }
 
 .sound-btn.active {
@@ -346,6 +501,12 @@
 .sound-btn.active svg {
   opacity: 1;
   color: var(--accent);
+}
+
+.sound-btn.playing,
+.preview-pill.playing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 /* ---------- Retenção por round ---------- */

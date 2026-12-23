@@ -7,6 +7,52 @@
   padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
   align-items: center;
   animation: page-in 0.8s var(--ease-out);
+  transition: opacity 2.5s ease;
+}
+
+/* Durante o Power Nap, suaviza a luminosidade para não incomodar no escuro */
+.exercise-page.nap-dim .exercise-header {
+  opacity: 0.45;
+  transition: opacity 2s ease;
+}
+
+.exercise-page.nap-dim .exercise-header:hover {
+  opacity: 0.95;
+}
+
+.exercise-page.nap-dim .breathing-circle-wrapper {
+  opacity: 0.65;
+  transition: opacity 2.5s ease;
+}
+
+.exercise-page.nap-dim .up-next {
+  opacity: 0.5;
+}
+
+.final-stage-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.final-stage-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.final-stage-sub {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.mute-btn.is-muted {
+  color: #f19c9c;
+  border-color: rgba(241, 156, 156, 0.35);
+  background: rgba(241, 156, 156, 0.1);
 }
 
 @keyframes page-in {
@@ -141,6 +187,18 @@
   font-size: 0.8rem;
   color: var(--text-muted);
   letter-spacing: 0.04em;
+}
+
+.pause-volume-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.pause-volume-val {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .finish-btn {

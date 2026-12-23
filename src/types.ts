@@ -1,9 +1,21 @@
 export type RetentionMode = 'countdown' | 'countup';
-export type Soundscape = 'breeze' | 'ocean' | 'rain' | 'drone' | 'none';
+export type Soundscape = 'breeze' | 'ocean' | 'rain' | 'drone' | 'cocoon' | 'none';
 /** Voz guiada: em toda respiração, só nas primeiras de cada round, ou desligada. */
 export type VoiceMode = 'always' | 'intro' | 'off';
+/** Guia sonoro de inspiração/expiração: sopro + cama tonal, só sopro, ou só tom. */
+export type BreathGuideStyle = 'both' | 'breath' | 'tonal';
+/** Intervalo de marcos de contagem durante a respiração (0 = desligado). */
+export type MilestoneInterval = 0 | 5 | 10;
+/** Como sinalizar os marcos de contagem (sininho progressivo, voz ou ambos). */
+export type MilestoneStyle = 'bell' | 'voice' | 'both';
+/** Propósito da fase final após o último round. */
+export type FinalMode = 'meditation' | 'powernap';
+/** Paisagem específica da fase final ('same' mantém o som da respiração). */
+export type FinalSoundscape = 'same' | Soundscape;
+/** Indução sonora durante a fase final (especialmente para Power Nap). */
+export type NapAudioMode = 'none' | 'binaural_nap' | 'bilateral' | 'binaural_bilateral' | 'isochronic';
 
-/** Sentinela de meditationSeconds: medita até o usuário tocar em "Concluir". */
+/** Sentinela de meditationSeconds: medita/cochila até o usuário tocar em "Concluir". */
 export const UNLIMITED_MEDITATION = -1;
 
 export interface ExerciseConfig {
@@ -17,9 +29,15 @@ export interface ExerciseConfig {
   recoveryHoldSeconds: number;
   /** 0 = desativada; UNLIMITED_MEDITATION = sem limite. */
   meditationSeconds: number;
+  /** Tipo da fase final: meditação clássica ou power nap (cochilo com despertar gradual). */
+  finalMode: FinalMode;
+  /** Paisagem sonora usada na fase final ('same' reutiliza `soundscape`). */
+  finalSoundscape: FinalSoundscape;
+  /** Indução sonora na fase final (rampa binaural de cochilo, bilateral/EMDR, isocrônico). */
+  napAudio: NapAudioMode;
   prepSeconds: number;
   soundscape: Soundscape;
-  /** Batidas binaurais (requer fones de ouvido). */
+  /** Batidas binaurais durante a respiração e retenção (requer fones de ouvido). */
   binaural: boolean;
   /** Volume do som de fundo (0–1). Não afeta a respiração guiada. */
   ambienceVolume: number;
@@ -29,6 +47,12 @@ export interface ExerciseConfig {
   countdownCues: boolean;
   /** Locução "Inspira" / "Expira" e avisos de fase. */
   voice: VoiceMode;
+  /** Estilo do guia de respiração (diferenciação inspiração vs. expiração). */
+  breathGuide: BreathGuideStyle;
+  /** Aviso de contagem a cada N respirações (0 = desligado, 5 ou 10). */
+  milestoneInterval: MilestoneInterval;
+  /** Estilo do marco de contagem: sininho progressivo, voz numérica ou ambos. */
+  milestoneStyle: MilestoneStyle;
 }
 
 export const DEFAULT_CONFIG: ExerciseConfig = {
@@ -39,6 +63,9 @@ export const DEFAULT_CONFIG: ExerciseConfig = {
   retentionMode: 'countdown',
   recoveryHoldSeconds: 15,
   meditationSeconds: 0,
+  finalMode: 'meditation',
+  finalSoundscape: 'same',
+  napAudio: 'none',
   prepSeconds: 5,
   soundscape: 'breeze',
   binaural: false,
@@ -46,6 +73,9 @@ export const DEFAULT_CONFIG: ExerciseConfig = {
   haptics: true,
   countdownCues: true,
   voice: 'always',
+  breathGuide: 'both',
+  milestoneInterval: 10,
+  milestoneStyle: 'bell',
 };
 
 export type Phase =
