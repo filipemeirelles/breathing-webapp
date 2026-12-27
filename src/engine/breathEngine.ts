@@ -1,6 +1,6 @@
 import type { ExerciseConfig, FinalMode, FinalSoundscape, MilestoneStyle, NapAudioMode, Phase } from '../types';
 import {
-  buildTimeline,
+  WIM_TURN, buildTimeline,
   resolveRetention,
   restartApnea,
   restartBreathing,
@@ -15,7 +15,7 @@ import {
  * para permitir testes com relógio falso.
  */
 /** Locuções disponíveis. Arquivos ausentes são ignorados pela saída de áudio. */
-export type VoiceCue = 'inhale' | 'exhale' | 'hold' | 'deep' | 'release' | 'prepare' | 'last3';
+export type VoiceCue = 'inhale' | 'exhale' | 'hold' | 'deep' | 'release' | 'prepare' | 'last3' | 'start' | 'more' | 'natural' | 'relax' | 'next' | 'last' | 'meditate' | 'done';
 
 export interface FinalPhaseAudioOptions {
   mode: FinalMode;
@@ -33,7 +33,7 @@ export interface AudioSink {
   /** Locução ("Inspira", "Expira"...) tocando no instante `atTime`. */
   scheduleVoice(cue: VoiceCue, atTime: number): void;
   /** Marco sonoro de contagem durante as respirações (ex.: 10, 20, 30...). */
-  scheduleMilestone?(breath: number, style: MilestoneStyle, atTime: number): void;
+  scheduleMilestone?(breath: number, style: MilestoneStyle, atTime: number, available?:number): void;
   /** Aviso sonoro distinto para as últimas 3 respirações do round. */
   scheduleLastBreaths?(atTime: number): void;
   /** Tigela de entrada na apnéia (distinta do aviso de últimas 3 respirações). */
@@ -62,7 +62,7 @@ export type EngineEvent =
       breath: number;
       seconds: number;
       /** Duração do segmento em s; Infinity nas fases livres (count-up). */
-      duration: number;
+      start: number; duration: number;
     }
   | { type: 'tick'; seconds: number }
   | {
@@ -138,6 +138,33 @@ export class BreathEngine {
     this.done = true;
   }
 
+  elapsedSeconds() {
+    return Math.max(0,Math.floor(this.sink.now()-this.startedAt));
+  }
+
+  // Um salto substitui a fila inteira. Nenhum round ignorado vira resultado.
+  navigate(target:'session'|'round'|'final') {
+    const current=this.segments[this.index];
+    if(this.done || !current)return;
+    const now=this.sink.now()+START_DELAY_SEC;
+    if(target==='session'){
+      this.startedAt=now;
+      this.retention=[];
+      this.segments=buildTimeline(this.cfg,now);
+    }else if(target==='final'){
+      if(!this.cfg.meditationSeconds || current.phase==='MEDITATION')return;
+      this.segments=restartMeditation(this.cfg,now);
+    }else{
+      if(current.round<0 || current.phase==='MEDITATION')return;
+      this.retention=this.retention.slice(0,current.round);
+      this.segments=restartBreathing(this.cfg,current.round,now);
+    }
+    this.index=this.scheduleCursor=0;
+    this.sink.cancelScheduled();
+    this.emitSegment(this.segments[0]);
+    this.scheduleAhead();
+  }
+
   async pause() {
     if (this.paused || this.done) return;
     this.paused = true;
@@ -147,6 +174,7 @@ export class BreathEngine {
   async resume() {
     if (!this.paused) return;
     this.paused = false;
+    this.scheduleAhead();
     await this.sink.resume();
   }
 
@@ -158,8 +186,12 @@ export class BreathEngine {
   endRetentionNow() {
     const now = this.sink.now();
     const seg = this.segments[this.index];
-    if (this.done || seg?.phase !== 'APNEA' || !seg.countUp) return;
-    this.segments = resolveRetention(this.cfg, this.segments, now);
+    if (this.done || seg?.phase !== 'APNEA' || this.paused) return;
+    // Ao antecipar uma retenção cronometrada, retire também os bipes pendentes.
+    this.sink.cancelScheduled();
+    this.scheduleCursor=this.index+1;
+    const open=[...this.segments.slice(0,this.index),{...seg,countUp:true,end:Infinity}];
+    this.segments = resolveRetention(this.cfg, open, now);
     this.advance(now);
     this.scheduleAhead();
   }
@@ -184,6 +216,7 @@ export class BreathEngine {
         rebuilt = restartPrepare(this.cfg, now);
         spliceIdx = 0;
         break;
+      case 'HOLD_FULL': case 'HOLD_EMPTY': case 'TOP_UP':
       case 'BREATHING_INHALE':
       case 'BREATHING_EXHALE':
         rebuilt = restartBreathing(this.cfg, seg.round, now);
@@ -244,7 +277,7 @@ export class BreathEngine {
       round: Math.max(0, seg.round),
       breath: seg.breath,
       seconds: this.displaySeconds(seg, seg.start),
-      duration: seg.end - seg.start,
+      start:seg.start, duration: seg.end - seg.start,
     });
   }
 
@@ -252,11 +285,11 @@ export class BreathEngine {
     if (seg.countUp) return Math.max(0, Math.floor(now - seg.start));
     if (
       seg.phase === 'APNEA' ||
-      seg.phase === 'RECOVERY_HOLD' ||
+      seg.phase === 'HOLD_FULL' || seg.phase === 'HOLD_EMPTY' || seg.phase === 'RECOVERY_HOLD' || seg.phase === 'RECOVERY_RELEASE' ||
       seg.phase === 'MEDITATION' ||
       seg.phase === 'PREPARE'
     ) {
-      return Math.max(0, Math.ceil(seg.end - now));
+      return Math.max(0, Math.ceil(seg.end - Math.max(seg.start, now) - 1e-8));
     }
     return 0;
   }
@@ -279,7 +312,7 @@ export class BreathEngine {
       const next = this.segments[this.index + 1];
       if (!next) return; // aguardando resolveRetention
       if (next.phase === 'ALL_COMPLETE') {
-        this.finish(next.start);
+        this.finish(next.start,true);
         return;
       }
       this.index++;
@@ -292,7 +325,7 @@ export class BreathEngine {
     const isTimed =
       seg.countUp ||
       seg.phase === 'APNEA' ||
-      seg.phase === 'RECOVERY_HOLD' ||
+      seg.phase === 'HOLD_FULL' || seg.phase === 'HOLD_EMPTY' || seg.phase === 'RECOVERY_HOLD' || seg.phase === 'RECOVERY_RELEASE' ||
       seg.phase === 'MEDITATION' ||
       seg.phase === 'PREPARE';
     if (isTimed && secs !== this.lastTickSeconds) {
@@ -301,7 +334,7 @@ export class BreathEngine {
     }
   }
 
-  private finish(now: number) {
+  private finish(now: number, completed=false) {
     if (this.done) return;
     const seg = this.segments[this.index];
     let meditationActual = 0;
@@ -311,6 +344,7 @@ export class BreathEngine {
     const elapsed = Math.max(0, Math.round(now - this.startedAt));
     const retention = [...this.retention];
     this.stop();
+    if (completed && this.voiceOn()) this.sink.scheduleVoice('done',this.sink.now());
     this.emit({
       type: 'complete',
       roundsCompleted: retention.length,
@@ -374,11 +408,24 @@ export class BreathEngine {
   }
 
   private scheduleAudioFor(seg: Segment) {
-    const dur = seg.end - seg.start;
+    const turning=this.cfg.method==='wim'&&seg.phase.startsWith('BREATHING_')
+    const dur = seg.end - seg.start - (turning?WIM_TURN:0)
     switch (seg.phase) {
       case 'PREPARE':
-        if (this.voiceOn()) this.sink.scheduleVoice('prepare', seg.start);
+        if (this.voiceOn() && dur>=1) {
+          this.sink.scheduleVoice('prepare', seg.start);
+          if (dur>=3 && this.cfg.method!=='none') this.sink.scheduleVoice('start',seg.end-1.45);
+        }
         this.scheduleCountdown(seg);
+        break;
+      case 'TOP_UP':
+        if (dur>=1.45 && this.voiceOn(seg.breath)) this.sink.scheduleVoice('more',seg.start);
+        this.sink.scheduleBreath('inhale', seg.start, dur);
+        break;
+      case 'HOLD_FULL':
+      case 'HOLD_EMPTY':
+        if(dur>=1 && this.voiceOn(seg.breath)) this.sink.scheduleVoice('hold',seg.start);
+        this.sink.scheduleChime(seg.start);
         break;
       case 'BREATHING_INHALE': {
         const isMilestone =
@@ -392,18 +439,19 @@ export class BreathEngine {
           seg.breath === this.cfg.breathsPerRound - (LAST_BREATHS_WARNING - 1);
 
         // Evita sobrepor "Inspira" com a locução numérica do marco (ex.: "Dez").
-        if (!milestoneUsesVoice && this.voiceOn(seg.breath)) {
+        const announceLast = isLastBreaths && dur >= 1.45 && this.voiceOn(seg.breath) && !milestoneUsesVoice;
+        if (!milestoneUsesVoice && !announceLast && this.voiceOn(seg.breath)) {
           this.sink.scheduleVoice('inhale', seg.start);
         }
         this.sink.scheduleBreath('inhale', seg.start, dur);
         if (seg.breath === 1) this.sink.setAmbience('breathing', seg.start);
         if (isMilestone) {
-          this.sink.scheduleMilestone?.(seg.breath, this.cfg.milestoneStyle, seg.start);
+          this.sink.scheduleMilestone?.(seg.breath, this.cfg.milestoneStyle, seg.start, dur);
         }
         if (isLastBreaths) {
           if (this.sink.scheduleLastBreaths) this.sink.scheduleLastBreaths(seg.start);
           else this.sink.scheduleChime(seg.start);
-          if (!milestoneUsesVoice && this.voiceOn()) {
+          if (announceLast) {
             this.sink.scheduleVoice('last3', seg.start);
           }
         }
@@ -431,8 +479,13 @@ export class BreathEngine {
         // Solta o ar retido antes do próximo round.
         if (this.voiceOn()) this.sink.scheduleVoice('release', seg.start);
         this.sink.scheduleBreath('exhale', seg.start, dur);
+        if(this.voiceOn() && dur>=2.6 && seg.round+1<this.cfg.rounds){
+          this.sink.scheduleVoice(seg.round+2===this.cfg.rounds?'last':'next',seg.end-1.5);
+        }
         break;
       case 'MEDITATION':
+        if (this.voiceOn() && dur>2) this.sink.scheduleVoice(this.cfg.finalMode==='powernap'?'relax':'meditate',seg.start);
+        if(this.voiceOn() && dur>=12 && this.cfg.finalMode==='meditation' && !this.cfg.medPace) this.sink.scheduleVoice('natural',seg.start+4);
         this.sink.enterFinalPhase?.(
           {
             mode: this.cfg.finalMode,

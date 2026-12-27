@@ -50,14 +50,18 @@
 }
 
 .mute-btn.is-muted {
-  color: #f19c9c;
-  border-color: rgba(241, 156, 156, 0.35);
-  background: rgba(241, 156, 156, 0.1);
+  color: #f1a0cd;
+  border-color: rgba(232, 144, 203, 0.35);
+  background: rgba(232, 144, 203, 0.1);
 }
 
 @keyframes page-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .exercise-header {
@@ -161,8 +165,14 @@
 }
 
 @keyframes card-in {
-  from { transform: translateY(12px) scale(0.98); opacity: 0; }
-  to   { transform: none; opacity: 1; }
+  from {
+    transform: translateY(12px) scale(0.98);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
 }
 
 .pause-title {
@@ -206,11 +216,181 @@
   min-height: 44px;
   font-size: 0.9rem;
   font-weight: 500;
-  color: #f19c9c;
+  color: #f1a0cd;
   border-radius: 999px;
   transition: background 0.2s;
 }
 
 .finish-btn:hover {
-  background: rgba(241, 156, 156, 0.08);
+  background: rgba(232, 144, 203, 0.08);
+}
+.exercise-header {
+  grid-template-columns: 1fr auto;
+  max-width: 620px;
+}
+.practice-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.practice-title strong {
+  font:
+    normal clamp(20px, 4vw, 27px) Georgia,
+    serif;
+  letter-spacing: -0.6px;
+}
+.exercise-main {
+  width: 100%;
+  gap: clamp(8px, 2dvh, 20px);
+}
+.practice-stats {
+  display: flex;
+  width: min(100%, 480px);
+  padding: 16px 0;
+  border-block: 1px solid var(--border-strong);
+  margin-bottom: clamp(6px, 2dvh, 25px);
+}
+.practice-stats div {
+  flex: 1;
+  display: grid;
+  text-align: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.practice-stats div + div {
+  border-left: 1px solid var(--border-strong);
+}
+.practice-stats span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+}
+.practice-stats strong {
+  font-size: clamp(20px, 4vw, 25px);
+  font-weight: 500;
+}
+.practice-stats div:nth-last-child(2) strong,
+.pause-card .jump {
+  color: var(--accent);
+}
+.exercise-main .breathing-circle-wrapper {
+  --stage: min(78vw, 340px, calc(100dvh - 405px - var(--safe-top) - var(--safe-bottom)));
+  gap: clamp(14px, 3dvh, 30px);
+}
+.exercise-main .breathing-label {
+  font:
+    normal clamp(26px, 5vw, 36px) Georgia,
+    serif;
+}
+.exercise-main .breathing-info {
+  text-align: center;
+}
+.pause-card {
+  padding: 24px;
+  gap: 9px;
+  max-width: 390px;
+  max-height: 100%;
+  overflow: auto;
+}
+.pause-card button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 44px;
+}
+.pause-note {
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.nap-dim .practice-stats {
+  opacity: 0.5;
+}
+@media (max-width: 380px) {
+  .exercise-page {
+    padding-inline: 12px;
+  }
+  .practice-title {
+    gap: 5px;
+  }
+  .practice-title img {
+    width: 28px;
+  }
+  .practice-stats span {
+    letter-spacing: 0.04em;
+    font-size: 10px;
+  }
+  .header-right {
+    gap: 4px;
+  }
+  .pause-overlay {
+    padding: 10px;
+  }
+}
+@media (max-height: 650px) {
+  .exercise-page {
+    overflow-y: auto;
+    padding-block: 10px;
+  }
+  .exercise-main {
+    min-height: 435px;
+    gap: 6px;
+  }
+  .practice-stats {
+    padding: 8px 0;
+    margin: 0;
+  }
+  .exercise-main .breathing-circle-wrapper {
+    --stage: clamp(160px, calc(100dvh - 310px), 260px);
+    gap: 10px;
+  }
+  .exercise-main .breathing-label {
+    font-size: 24px;
+  }
+}
+
+/* Mantém a geometria do exercício durante a troca de modo. */
+.exercise-page {
+  user-select: none;
+  touch-action: manipulation;
+}
+.immersion-toggle:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.immersion-toggle:focus-visible {
+  position: fixed;
+  top: calc(12px + var(--safe-top));
+  z-index: 5;
+  background: var(--surface-solid);
+  padding: 12px;
+  border-radius: 10px;
+}
+.exercise-page.immersive :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
+  visibility: hidden;
+  pointer-events: none;
+}
+.exercise-page.immersive[data-phase='APNEA'] .breathing-sublabel {
+  visibility: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .exercise-page:not(.nap-dim) :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
+    transition:
+      opacity 0.18s ease,
+      visibility 0.18s;
+  }
+  .exercise-page.immersive:not(.nap-dim)
+    :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
+    opacity: 0;
+  }
+  .exercise-page.immersive[data-phase='APNEA'] .breathing-sublabel {
+    opacity: 1;
+  }
 }

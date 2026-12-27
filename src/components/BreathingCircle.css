@@ -53,8 +53,7 @@
 .orb-ring-progress {
   stroke: var(--glow);
   stroke-dasharray: 100;
-  /* Ticks chegam 1x/s: a transição linear de 1s deixa o anel contínuo */
-  transition: stroke-dashoffset 1s linear, stroke 2.4s ease;
+  transition: stroke .3s ease;
   filter: drop-shadow(0 0 4px color-mix(in srgb, var(--glow) 70%, transparent));
 }
 
@@ -80,8 +79,8 @@
 /* ---------- Orbe ---------- */
 
 .breathing-circle {
-  width: 82%;
-  height: 82%;
+  width: 94%;
+  height: 94%;
   border-radius: 50%;
   background:
     radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.55), transparent 32%),
@@ -94,78 +93,6 @@
     inset 0 -18px 40px rgba(5, 8, 30, 0.35);
   transform: scale(0.5);
 }
-
-/* Inspira/expira: a duração vem de --breath-duration (da config), então o
-   CSS nunca deriva da timeline do relógio de áudio. O key por respiração
-   reinicia a animação no instante exato da troca de fase. */
-.breathing-circle[data-phase="BREATHING_INHALE"] {
-  animation: inhale var(--breath-duration, 2s) cubic-bezier(0.37, 0, 0.3, 1) forwards;
-}
-
-.breathing-circle[data-phase="BREATHING_EXHALE"] {
-  animation: exhale var(--breath-duration, 2s) cubic-bezier(0.37, 0, 0.3, 1) forwards;
-}
-
-.breathing-circle[data-phase="PREPARE"] {
-  transform: scale(0.5);
-  animation: idle-pulse 4s ease-in-out infinite;
-}
-
-/* Apnéia: pulmões vazios — orbe recolhido, pulsando bem devagar */
-.breathing-circle[data-phase="APNEA"] {
-  transform: scale(0.46);
-  animation: idle-pulse 5s ease-in-out infinite;
-}
-
-/* Recuperação: pulmões cheios — orbe expandido, brilho suave */
-.breathing-circle[data-phase="RECOVERY_HOLD"] {
-  animation: recovery-in 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards, recovery-glow 3s ease-in-out 1.8s infinite;
-}
-
-.breathing-circle[data-phase="RECOVERY_RELEASE"] {
-  animation: exhale var(--breath-duration, 2s) cubic-bezier(0.37, 0, 0.3, 1) forwards;
-}
-
-.breathing-circle[data-phase="MEDITATION"] {
-  animation: meditation-pulse 10s ease-in-out infinite;
-}
-
-.breathing-circle.paused,
-.breathe-giant-circle.paused .breathing-circle {
-  animation-play-state: paused;
-}
-
-@keyframes inhale {
-  from { transform: scale(0.5); }
-  to   { transform: scale(1); }
-}
-
-@keyframes exhale {
-  from { transform: scale(1); }
-  to   { transform: scale(0.5); }
-}
-
-@keyframes idle-pulse {
-  0%, 100% { transform: scale(0.46); filter: brightness(0.95); }
-  50%      { transform: scale(0.5); filter: brightness(1.08); }
-}
-
-@keyframes recovery-in {
-  from { transform: scale(0.5); }
-  to   { transform: scale(1); }
-}
-
-@keyframes recovery-glow {
-  0%, 100% { transform: scale(1); filter: brightness(1); }
-  50%      { transform: scale(0.98); filter: brightness(1.12); }
-}
-
-@keyframes meditation-pulse {
-  0%, 100% { transform: scale(0.62); }
-  50%      { transform: scale(0.82); }
-}
-
-/* ---------- Centro (número / tempo) ---------- */
 
 .orb-center {
   position: relative;
@@ -244,28 +171,10 @@
     inset 0 -18px 40px rgba(5, 8, 30, 0.35);
 }
 
-/* Aqui o orbe fica maior que na apnéia cronometrada: é um alvo de toque */
-.breathe-giant-circle .breathing-circle[data-phase="APNEA"] {
-  animation: tap-pulse 5s ease-in-out infinite;
-}
-
 .breathe-giant-circle:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-@keyframes tap-pulse {
-  0%, 100% { transform: scale(0.74); filter: brightness(0.95); }
-  50%      { transform: scale(0.78); filter: brightness(1.08); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .breathing-circle[data-phase="PREPARE"],
-  .breathing-circle[data-phase="APNEA"],
-  .breathing-circle[data-phase="MEDITATION"],
-  .orb-ring-free {
-    animation: none;
-  }
-  .breathing-circle[data-phase="MEDITATION"] {
-    transform: scale(0.7);
-  }
-}
+@media(prefers-reduced-motion:reduce){.orb-ring-free{animation:none}}
+.orb-ring{z-index:1}
+.orb-center{z-index:2;text-shadow:0 1px 5px #10142c,0 1px 16px #10142c}

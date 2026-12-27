@@ -1,3 +1,4 @@
+import {title} from '../methods';
 import type { FinalMode, SessionResult } from '../types';
 import { formatClock, formatDuration } from '../format';
 import { IconCheck, IconUndo } from '../components/Icons';
@@ -30,7 +31,7 @@ export default function Complete({ result, finalMode = 'meditation', previousBes
 
         <h2 className="complete-title">Sessão concluída</h2>
         <p className="complete-sub">
-          {rounds === 0
+          {result.method && result.method!=='wim' ? (result.method==='none' ? (finalMode==='powernap'?'Power Nap':'Meditação'):title(result.method)) : rounds === 0
             ? 'Encerrada antes da primeira retenção. Tudo bem — volte quando quiser.'
             : `Você completou ${rounds === 1 ? '1 round' : `${rounds} rounds`}. Repare como o corpo está agora.`}
         </p>

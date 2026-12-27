@@ -1,9 +1,10 @@
+import type { Method } from './methods';
 export type RetentionMode = 'countdown' | 'countup';
-export type Soundscape = 'breeze' | 'ocean' | 'rain' | 'drone' | 'cocoon' | 'none';
+export type Soundscape = 'breeze' | 'ocean' | 'rain' | 'drone' | 'cocoon' | 'pink' | 'brown' | 'none';
 /** Voz guiada: em toda respiração, só nas primeiras de cada round, ou desligada. */
 export type VoiceMode = 'always' | 'intro' | 'off';
-/** Guia sonoro de inspiração/expiração: sopro + cama tonal, só sopro, ou só tom. */
-export type BreathGuideStyle = 'both' | 'breath' | 'tonal';
+/** Guia sonoro de inspiração/expiração: sopro opcional. */
+export type BreathGuideStyle = 'off' | 'breath';
 /** Intervalo de marcos de contagem durante a respiração (0 = desligado). */
 export type MilestoneInterval = 0 | 5 | 10;
 /** Como sinalizar os marcos de contagem (sininho progressivo, voz ou ambos). */
@@ -19,9 +20,16 @@ export type NapAudioMode = 'none' | 'binaural_nap' | 'bilateral' | 'binaural_bil
 export const UNLIMITED_MEDITATION = -1;
 
 export interface ExerciseConfig {
+  method?: Method;
+  exhaleMs?: number;
+  fullSeconds?: number;
+  emptySeconds?: number;
+  targetMinutes?: number;
+  medPace?: number;
+  secondInhale?: number;
   rounds: number;
   breathsPerRound: number;
-  /** Duração de cada inspiração e de cada expiração, em ms. */
+  /** Inspiração e valor legado de expiração, em ms. */
   breathPaceMs: number;
   /** Tempos de apnéia por round (modo 'countdown'). */
   apneaTimesSeconds: number[];
@@ -73,15 +81,16 @@ export const DEFAULT_CONFIG: ExerciseConfig = {
   haptics: true,
   countdownCues: true,
   voice: 'always',
-  breathGuide: 'both',
+  breathGuide: 'breath',
   milestoneInterval: 10,
-  milestoneStyle: 'bell',
+  milestoneStyle: 'both',
 };
 
 export type Phase =
   | 'PREPARE'
   | 'BREATHING_INHALE'
   | 'BREATHING_EXHALE'
+  | 'HOLD_FULL' | 'HOLD_EMPTY' | 'TOP_UP'
   | 'APNEA'
   | 'RECOVERY_HOLD'
   | 'RECOVERY_RELEASE'
@@ -97,10 +106,14 @@ export interface ExerciseState {
   seconds: number;
   /** Duração total do segmento atual em s (Infinity nas fases livres). */
   segmentDuration: number;
+  segmentStart: number;
   paused: boolean;
 }
 
 export interface SessionResult {
+  method?: Method;
+  finalMode?: FinalMode;
+  config?: ExerciseConfig;
   rounds: number;
   totalSeconds: number;
   retentionSeconds: number[];
