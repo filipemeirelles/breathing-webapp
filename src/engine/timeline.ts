@@ -6,6 +6,7 @@ import { UNLIMITED_MEDITATION } from '../types';
  * áudio (AudioContext.currentTime, em segundos). A timeline é calculada a
  * partir de uma âncora, nunca acumulada de callbacks, então não há drift.
  */
+export const WIM_TURN = 0.2;
 export interface Segment {
   phase: Phase;
   /** Round 0-based; -1 para PREPARE e ALL_COMPLETE. */
@@ -30,14 +31,20 @@ function seg(phase: Phase, round: number, breath: number, start: number, end: nu
 /** As respirações ativas (inspire/expire) de um round, a partir de `t`. */
 function buildRoundBreathing(config: ExerciseConfig, round: number, t: number): Built {
   const segs: Segment[] = [];
-  const inhaleSec = config.breathPaceMs / 1000;
-  const exhaleSec = config.breathPaceMs / 1000;
-  for (let b = 1; b <= config.breathsPerRound; b++) {
-    const inStart = t + (b - 1) * (inhaleSec + exhaleSec);
-    segs.push(seg('BREATHING_INHALE', round, b, inStart, inStart + inhaleSec));
-    segs.push(seg('BREATHING_EXHALE', round, b, inStart + inhaleSec, inStart + inhaleSec + exhaleSec));
+  function add(phase: Phase, breath: number, duration: number) {
+    if (duration <= 0) return;
+    segs.push(seg(phase, round, breath, t, t + duration));
+    t += duration;
   }
-  return { segs, t: t + config.breathsPerRound * (inhaleSec + exhaleSec) };
+  const turn=config.method==='wim'?WIM_TURN:0;
+  for (let b = 1; b <= config.breathsPerRound; b++) {
+    add('BREATHING_INHALE', b, config.breathPaceMs / 1000 + turn);
+    if (config.method === 'sigh') add('TOP_UP', b, config.secondInhale ?? 1);
+    add('HOLD_FULL', b, config.fullSeconds ?? 0);
+    add('BREATHING_EXHALE', b, (config.exhaleMs ?? config.breathPaceMs) / 1000 + turn);
+    add('HOLD_EMPTY', b, config.emptySeconds ?? 0);
+  }
+  return { segs, t };
 }
 
 /** A apnéia de um round: contagem regressiva ou livre (count-up, sem fim). */
@@ -61,7 +68,7 @@ function buildRoundRecovery(config: ExerciseConfig, round: number, t: number): B
  * com os pulmões ainda cheios.
  */
 function buildRoundRelease(config: ExerciseConfig, round: number, t: number): Built {
-  const releaseSec = config.breathPaceMs / 1000;
+  const releaseSec = (config.exhaleMs ?? config.breathPaceMs) / 1000;
   const end = t + releaseSec;
   return { segs: [seg('RECOVERY_RELEASE', round, 0, t, end)], t: end };
 }
@@ -88,11 +95,13 @@ function buildAfterApnea(config: ExerciseConfig, round: number, t: number): Segm
  */
 function buildFromRound(config: ExerciseConfig, round: number, t: number): Segment[] {
   const out: Segment[] = [];
+  if (config.method === 'none') return buildEnding(config,t);
   for (let r = round; r < config.rounds; r++) {
     const breathing = buildRoundBreathing(config, r, t);
     out.push(...breathing.segs);
     t = breathing.t;
 
+    if (config.method && config.method !== 'wim') continue;
     const apnea = buildRoundApnea(config, r, t);
     out.push(...apnea.segs);
     if (apnea.open) return out;

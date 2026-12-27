@@ -16,10 +16,10 @@ const CONFIG_KEY = 'breathing.config.v1';
 const HISTORY_KEY = 'breathing.history.v1';
 const HISTORY_LIMIT = 100;
 
-const SOUNDSCAPES: Soundscape[] = ['breeze', 'ocean', 'rain', 'drone', 'cocoon', 'none'];
+const SOUNDSCAPES: Soundscape[] = ['breeze', 'ocean', 'rain', 'drone', 'cocoon', 'pink', 'brown', 'none'];
 const FINAL_SOUNDSCAPES: FinalSoundscape[] = ['same', ...SOUNDSCAPES];
 const VOICE_MODES: VoiceMode[] = ['always', 'intro', 'off'];
-const BREATH_GUIDES: BreathGuideStyle[] = ['both', 'breath', 'tonal'];
+const BREATH_GUIDES: BreathGuideStyle[] = ['breath', 'off'];
 const MILESTONE_INTERVALS: MilestoneInterval[] = [0, 5, 10];
 const MILESTONE_STYLES: MilestoneStyle[] = ['bell', 'voice', 'both'];
 const FINAL_MODES: FinalMode[] = ['meditation', 'powernap'];

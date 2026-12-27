@@ -1,3 +1,13 @@
+# DriftWithin — guia em português
+
+Os arquivos em public/audio/guia vêm das três gravações originais. Os WAV originais ficam fora do repositório. Os cortes receberam fades, filtro passa-altas, ajuste de nível e limitação de picos. As inspirações de 1 a 12 s disponíveis foram refeitas com janelas sobrepostas da tomada nasal limpa. O guia de sopro é opcional, sem oscilador tonal. Há fundos independentes de ruído rosa e marrom. No Wim Hof cada movimento tem mais 200 ms de transição. O anel e o disco usam o relógio do AudioContext.
+
+O guia usa os comandos de preparação, início, inspiração, expiração, retenção, recuperação, soltura, transições, meditação e conclusão. Quando a fase é curta o motor omite avisos longos. Os números são acionados a cada 5 ou 10, exceto na última respiração. O app usa as gravações até 60 e tenta fala do sistema acima disso. A contagem é independente do modo de voz. Os demais cortes ficam como reserva local. A prévia Ouvir guia fica na seção Áudio e guia.
+
+Antes de publicar, revisar os arquivos legados na raiz de public/audio e public/inhale.ogg. O guia novo não depende desses arquivos.
+
+## Documentação anterior para referência
+
 # Áudio do app
 
 ## Arquitetura em 4 camadas (`src/audio.ts`)

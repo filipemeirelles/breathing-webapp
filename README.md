@@ -1,8 +1,12 @@
-# Respiração
+# DriftWithin 2.0
 
-App de respiração guiada no estilo Wim Hof: rounds de respiração profunda,
-retenção (apnéia) com pulmões vazios, recuperação com pulmões cheios e
-meditação final. Web (Vite + React + TypeScript) e Android (Capacitor).
+Webapp de respiração, meditação e descanso. O projeto mantém a integração com Capacitor para Android. A v2 foi validada no navegador.
+
+Escolha Wim Hof, Box Breathing, 4-7-8, Coerente, Expiração longa, Suspiro duplo ou Personalizada. Em modo Duração o app arredonda para ciclos completos e soma o preparo ao total. A retenção do Wim Hof pode ser encerrada tocando no círculo. Sem respiração guiada inicia diretamente a etapa de descanso após o preparo.
+
+Em Rotinas, dê um nome à configuração e salve. Toque na rotina para carregá-la e confira antes de começar. O histórico preserva até 100 sessões locais. Os dados ficam no navegador, por endereço e porta. Sessões antigas sem método são identificadas como Wim Hof e não permitem recuperar ajustes ausentes. O alarme do Power Nap depende do navegador permanecer ativo.
+
+Uma técnica por sessão com descanso opcional. O [estudo de Balban e colaboradores](https://hubermanlab.stanford.edu/publications/brief-structured-respiration-practices-enhance-mood-and-reduce-physiological-arousal) comparou práticas separadas. Não demonstra vantagem de encadear protocolos. Os tempos iniciais são opções editáveis.
 
 ## Rodando
 

@@ -5,12 +5,12 @@ import type { BreathGuideStyle, MilestoneStyle, NapAudioMode, Soundscape } from 
 /**
  * Grafo de áudio em 4 camadas:
  *
- *   respiração (sopro moldado + guia tonal) ─┐
+ *   respiração (sopro opcional) ─┐
  *   voz / marcos de contagem / sinos / gongo ┼─► guideBus ─┐
  *                                            └─► reverb ───┼─► master (mute) ─► limiter ─► saída
  *   paisagem de fundo + binaural / nap ──► ambienceBus ────┘
  *
- * Sintetizado aqui: paisagens (incluindo Casulo/marrom), guia tonal,
+ * Sintetizado aqui: paisagens (incluindo Casulo/marrom),
  * sinos progressivos, avisos de fase, despertar de power nap, binaural,
  * estimulação bilateral (EMDR/BLS), tons isocrônicos e expiração de reserva.
  * Gravados (em public/audio): sopros e locuções.
@@ -32,37 +32,12 @@ let inhaleBuffer: AudioBuffer | null = null;
 /** Sopros e locuções gravados, por nome de arquivo (sem extensão). */
 const clipBuffers = new Map<string, AudioBuffer>();
 
-const INHALE_CLIPS = ['breath-inhale-2s', 'breath-inhale-3s', 'breath-inhale-4s'];
-const EXHALE_CLIPS = ['breath-exhale-2s', 'breath-exhale-3s'];
+const durations = [1,2,3,4,6,9,12];
+const INHALE_CLIPS = ['breath-top', ...durations.map(d=>'breath-inhale-'+d+'s')];
+const EXHALE_CLIPS = durations.map(d=>'breath-exhale-'+d+'s');
 const RECOVERY_CLIP = 'breath-recovery';
-
-/**
- * Recorte inicial (em segundos) para clipes que começam com piso de ruído
- * quase mudo antes do sopro aparecer de fato (`breath-inhale-3s` tem ~0,75 s
- * iniciais praticamente inaudíveis).
- */
-const CLIP_TRIM_START: Record<string, number> = {
-  'breath-inhale-3s': 0.75,
-};
-
-/**
- * Locuções que realmente existem em public/audio. Só essas são baixadas
- * (pedir arquivo ausente gera 404 no console). Ao adicionar um arquivo,
- * inclua o cue aqui e em docs/audio.md.
- */
-const SHIPPED_VOICE_CUES: VoiceCue[] = ['inhale', 'exhale'];
-const VOICE_FILES: Record<VoiceCue, string> = {
-  inhale: 'voice-inhale',
-  exhale: 'voice-exhale',
-  hold: 'voice-hold',
-  deep: 'voice-deep',
-  release: 'voice-release',
-  prepare: 'voice-prepare',
-  last3: 'voice-last3',
-};
-
-/** Clipes numéricos opcionais já embarcados (ex.: 'count-10', 'count-20'...). */
-const SHIPPED_COUNT_CLIPS: string[] = [];
+const SHIPPED_VOICE_CUES:VoiceCue[] = ['inhale','exhale','hold','deep','release','prepare','last3','natural','meditate','relax','start','next','last','more','done'];
+const SHIPPED_COUNT_CLIPS = Array.from({length:12},(_,i)=>'count-'+(i+1)*5);
 
 const NUMBER_WORDS_PT: Record<number, string> = {
   5: 'cinco',
@@ -82,7 +57,7 @@ const NUMBER_WORDS_PT: Record<number, string> = {
 const noiseCache = new Map<NoiseKind, AudioBuffer>();
 
 // Estilo do guia de respiração configurado para a sessão ativa
-let activeBreathGuide: BreathGuideStyle = 'both';
+let activeBreathGuide: BreathGuideStyle = 'breath';
 
 // Camadas da paisagem ativa (fontes + ganhos controlados por setAmbience)
 let bgSources: AudioScheduledSourceNode[] = [];
@@ -135,6 +110,8 @@ const NAP_BINAURAL_CARRIER_HZ = 128;
  * tonal/quente (B) cresce.
  */
 const SOUNDSCAPE_LEVELS: Record<Exclude<Soundscape, 'none'>, Record<AmbienceMode, { a: number; b: number }>> = {
+  pink: {breathing:{a:.16,b:0},hold:{a:.12,b:0},meditation:{a:.14,b:0}},
+  brown: {breathing:{a:.3,b:0},hold:{a:.22,b:0},meditation:{a:.26,b:0}},
   breeze: {
     breathing: { a: 0.32, b: 0.05 },
     hold: { a: 0.18, b: 0.035 },
@@ -318,7 +295,7 @@ export async function initAudio() {
     ...INHALE_CLIPS,
     ...EXHALE_CLIPS,
     RECOVERY_CLIP,
-    ...SHIPPED_VOICE_CUES.map((cue) => VOICE_FILES[cue]),
+    ...SHIPPED_VOICE_CUES.map((cue) => 'voice-'+cue),
     ...SHIPPED_COUNT_CLIPS,
   ];
   const pending = names.filter((n) => !clipBuffers.has(n));
@@ -326,16 +303,11 @@ export async function initAudio() {
   // sons sintetizados e a sessão segue.
   await Promise.allSettled(
     pending.map(async (name) => {
-      clipBuffers.set(name, await loadBuffer(`${base}audio/${name}.mp3`));
+      clipBuffers.set(name, await loadBuffer(`${base}audio/guia/${name}.mp3`));
     }),
   );
-  if (!inhaleBuffer) {
-    try {
-      inhaleBuffer = await loadBuffer(`${base}inhale.ogg`);
-    } catch {
-      inhaleBuffer = null;
-    }
-  }
+  inhaleBuffer = clipBuffers.get('breath-inhale-2s') ?? null;
+
 }
 
 export function setBreathGuide(style: BreathGuideStyle) {
@@ -513,6 +485,8 @@ const SOUNDSCAPE_BUILDERS: Record<
   Exclude<Soundscape, 'none'>,
   (a: GainNode, b: GainNode) => AudioScheduledSourceNode[]
 > = {
+  pink: a=>{const source=makeLoop('pink'); chain(source,filter('lowpass',4600),a);return [source]},
+  brown: a=>{const source=makeLoop('brown'); chain(source,filter('highpass',45),a);return [source]},
   breeze: buildBreeze,
   ocean: buildOcean,
   rain: buildRain,
@@ -844,63 +818,11 @@ function enterFinalPhase(options: FinalPhaseAudioOptions, atTime: number) {
 }
 
 /**
- * Guia tonal sutil por baixo (ou no lugar) do sopro:
- * - Inspiração sobe uma quinta justa (G3 196 Hz → D4 293,66 Hz)
- * - Expiração desce resolvendo de volta à raiz (D4 293,66 Hz → G3 196 Hz)
- * - Recuperação sobe uma oitava inteira (G3 → G4)
- * De olhos fechados, o cérebro reconhece subida vs. descida sem esforço.
- */
-function scheduleTonalBreath(type: 'inhale' | 'exhale' | 'recovery', atTime: number, durationSec: number, level = 1) {
-  const c = getCtx();
-  const t = Math.max(atTime, c.currentTime);
-  const gap = Math.min(0.1, durationSec * 0.08);
-  const end = Math.max(t + 0.2, t + durationSec - gap);
-  const dur = end - t;
-
-  const startFreq = type === 'exhale' ? 293.66 : 196;
-  const endFreq = type === 'inhale' ? 293.66 : type === 'recovery' ? 392 : 196;
-
-  const baseLevel = activeBreathGuide === 'tonal' ? 0.085 : 0.042;
-  const peak = baseLevel * level;
-
-  const lp = filter('lowpass', type === 'exhale' ? 680 : 980, 0.6);
-  const out = c.createGain();
-  out.gain.setValueAtTime(0.0001, t);
-  if (type === 'exhale') {
-    out.gain.linearRampToValueAtTime(peak, t + Math.min(0.16, dur * 0.14));
-    out.gain.exponentialRampToValueAtTime(0.0001, end);
-  } else {
-    out.gain.linearRampToValueAtTime(peak * 0.6, t + Math.min(0.2, dur * 0.2));
-    out.gain.linearRampToValueAtTime(peak, t + dur * 0.78);
-    out.gain.exponentialRampToValueAtTime(0.0001, end);
-  }
-
-  const send = c.createGain();
-  send.gain.value = 0.35;
-  chain(lp, out, getGuide());
-  out.connect(send);
-  send.connect(getReverb());
-
-  for (const [mult, weight] of [[1, 0.78], [2, 0.22]] as const) {
-    const osc = c.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(startFreq * mult, t);
-    osc.frequency.exponentialRampToValueAtTime(endFreq * mult, end);
-    const g = c.createGain();
-    g.gain.value = weight;
-    chain(osc, g, lp);
-    osc.start(t);
-    osc.stop(end + 0.05);
-    track(osc, t);
-  }
-}
-
-/**
  * Toca um clipe gravado de respiração com modelagem espectral direcional:
- * - Inspiração: passa-alta em 280 Hz + passa-baixa ABRINDO (850 -> 4200 Hz),
+ * - Inspiração: filtros suaves de 170 Hz a 2650 Hz,
  *   sensação aérea/nasal crescente e micro-pausa limpa no topo.
  * - Expiração: corpo grave preservado (HP 95 Hz) + passa-baixa FECHANDO
- *   (1650 -> 300 Hz) + formante quente de boca descendo (540 -> 310 Hz).
+ *   (1650 -> 980 Hz) + formante quente de boca descendo (540 -> 310 Hz).
  */
 function playShapedBreathClip(
   key: string,
@@ -914,8 +836,8 @@ function playShapedBreathClip(
   if (!buffer) return false;
   const c = getCtx();
   const t = Math.max(atTime, c.currentTime);
-  const trimStart = CLIP_TRIM_START[key] ?? 0;
-  const microGap = Math.min(0.1, durationSec * 0.08);
+
+  const microGap = Math.min(0.035, durationSec * 0.025);
   const end = Math.max(t + 0.15, t + durationSec - microGap);
   const dur = end - t;
 
@@ -929,7 +851,7 @@ function playShapedBreathClip(
     const hp = filter('highpass', 95, 0.6);
     const lp = filter('lowpass', 1650, 0.65);
     lp.frequency.setValueAtTime(1650, t);
-    lp.frequency.exponentialRampToValueAtTime(300, end);
+    lp.frequency.exponentialRampToValueAtTime(980, end);
 
     const formant = c.createBiquadFilter();
     formant.type = 'peaking';
@@ -940,36 +862,25 @@ function playShapedBreathClip(
 
     const attack = Math.min(0.08, dur * 0.08);
     gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(gainValue * 1.05, t + attack);
-    gain.gain.setTargetAtTime(gainValue * 0.45, t + attack, dur * 0.42);
-    gain.gain.setValueAtTime(gainValue * 0.35, Math.max(t + attack, end - 0.14));
+    gain.gain.linearRampToValueAtTime(gainValue * .76, t + attack);
+    gain.gain.linearRampToValueAtTime(gainValue * 1.25, Math.max(t + attack, end - 0.14));
     gain.gain.linearRampToValueAtTime(0.0001, end);
 
     chain(source, hp, lp, formant, gain, getGuide());
   } else {
-    // Inspiração (e recuperação): som mais aéreo/nasal com brilho abrindo
-    const hp = filter('highpass', shape === 'recovery' ? 180 : 280, 0.6);
-    const lp = filter('lowpass', 850, 0.6);
-    lp.frequency.setValueAtTime(850, t);
-    lp.frequency.exponentialRampToValueAtTime(shape === 'recovery' ? 4800 : 4200, t + dur * 0.88);
-
-    const presence = c.createBiquadFilter();
-    presence.type = 'peaking';
-    presence.frequency.value = 1900;
-    presence.Q.value = 0.9;
-    presence.gain.value = 2.5;
-
+    const hp=filter('highpass',170,.65)
+    const lp=filter('lowpass',2650,.62)
     const attack = Math.min(0.09, dur * 0.09);
     const fadeOut = Math.min(0.12, dur * 0.12);
     gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(gainValue * 0.8, t + attack);
-    gain.gain.linearRampToValueAtTime(gainValue * 1.05, Math.max(t + attack, end - fadeOut));
+    gain.gain.linearRampToValueAtTime(gainValue * 1.0, t + attack);
+    gain.gain.linearRampToValueAtTime(gainValue * .78, Math.max(t + attack, end - fadeOut));
     gain.gain.linearRampToValueAtTime(0.0001, end);
 
-    chain(source, hp, lp, presence, gain, getGuide());
+    chain(source, hp, lp, gain, getGuide());
   }
 
-  source.start(t, trimStart);
+  source.start(t);
   source.stop(end + 0.04);
   track(source, t);
   return true;
@@ -1026,7 +937,7 @@ function scheduleSynthExhale(atTime: number, durationSec: number, level = 1) {
   // O "sopro": passa-baixa caindo de ~1650Hz para ~300Hz durante a fase
   const lp = filter('lowpass', 1650, 0.65);
   lp.frequency.setValueAtTime(1650, t);
-  lp.frequency.exponentialRampToValueAtTime(300, end);
+  lp.frequency.exponentialRampToValueAtTime(980, end);
 
   // Corpo "de boca" quente descendo suavemente
   const formant = c.createBiquadFilter();
@@ -1081,7 +992,7 @@ function scheduleClipBreath(
     .filter((k) => clipBuffers.has(k))
     .map((k) => ({
       key: k,
-      duration: Math.max(0.3, clipBuffers.get(k)!.duration - (CLIP_TRIM_START[k] ?? 0)),
+      duration: Math.max(0.3, clipBuffers.get(k)!.duration),
     }));
   const choice = pickClip(loaded, durationSec);
   return choice
@@ -1092,12 +1003,7 @@ function scheduleClipBreath(
 function scheduleBreath(type: 'inhale' | 'exhale' | 'recovery', atTime: number, durationSec: number) {
   const level = Math.abs(atTime - lastVoiceTime) < 0.02 ? VOICE_DUCK : 1;
 
-  // Camada tonal (em 'both' ou 'tonal')
-  if (activeBreathGuide === 'both' || activeBreathGuide === 'tonal') {
-    scheduleTonalBreath(type, atTime, durationSec, level);
-  }
-  if (activeBreathGuide === 'tonal') return;
-
+  if (activeBreathGuide === 'off') return;
   // Camada de sopro moldado (em 'both' ou 'breath')
   if (type === 'recovery') {
     const clip = clipBuffers.get(RECOVERY_CLIP);
@@ -1115,7 +1021,7 @@ function scheduleBreath(type: 'inhale' | 'exhale' | 'recovery', atTime: number, 
 
 /** Locução no instante pedido, sem esticar (é fala). Sem arquivo, não toca. */
 function scheduleVoice(cue: VoiceCue, atTime: number) {
-  if (playClip(VOICE_FILES[cue], 1, atTime, VOICE_GAIN)) lastVoiceTime = atTime;
+  if (playClip('voice-'+cue, 1, atTime, VOICE_GAIN)) lastVoiceTime = atTime;
 }
 
 /** Fallback de fala em pt-BR via Web Speech API para contagem numérica. */
@@ -1206,7 +1112,7 @@ function strike(
  */
 const MILESTONE_NOTES = [523.25, 659.25, 783.99, 880.0, 1046.5]; // C5, E5, G5, A5, C6
 
-function scheduleMilestone(breath: number, style: MilestoneStyle, atTime: number) {
+function scheduleMilestone(breath: number, style: MilestoneStyle, atTime: number, available = 2) {
   if (style === 'bell' || style === 'both') {
     const bellLevel = style === 'both' ? 0.65 : 0.9;
     if (breath % 10 === 0) {
@@ -1242,9 +1148,10 @@ function scheduleMilestone(breath: number, style: MilestoneStyle, atTime: number
   }
 
   if (style === 'voice' || style === 'both') {
-    const voiceAt = style === 'both' ? atTime + 0.18 : atTime;
+    const voiceAt = style === 'both' && available >= 1.6 ? atTime + 0.18 : atTime;
     const key = `count-${breath}`;
-    if (playClip(key, 1, voiceAt, VOICE_GAIN)) {
+    const rate = Math.max(1,(clipBuffers.get(key)?.duration ?? 0) / Math.max(.9, available - .04));
+    if (playClip(key, rate, voiceAt, VOICE_GAIN)) {
       lastVoiceTime = atTime;
     } else {
       lastVoiceTime = atTime;
@@ -1384,12 +1291,20 @@ function scheduleTick(atTime: number, final: boolean) {
 }
 
 /** Cancela apenas fontes ainda não iniciadas; as em curso tocam até o fim. */
+export function interruptGuide(){
+  cancelSpeech()
+  for(const source of scheduledSources.keys()){
+    try{source.stop()}catch{/* já encerrado */}
+  }
+  scheduledSources.clear()
+}
+
 function cancelScheduled() {
   cancelSpeech();
   const c = getCtx();
   const now = c.currentTime;
   for (const [source, startTime] of scheduledSources) {
-    if (startTime > now + 0.05) {
+    if (startTime > now) {
       try { source.stop(); } catch { /* ignore */ }
       scheduledSources.delete(source);
     }
@@ -1434,29 +1349,44 @@ export function previewNapAudio(mode: NapAudioMode, volume: number) {
   }, 4500);
 }
 
-export async function previewBreathGuide(style: BreathGuideStyle) {
-  stopPreview();
-  await initAudio();
-  const prev = activeBreathGuide;
-  activeBreathGuide = style;
-  const c = getCtx();
-  const t = c.currentTime + 0.05;
-  scheduleBreath('inhale', t, 1.8);
-  scheduleBreath('exhale', t + 1.8, 1.8);
-  previewTimer = window.setTimeout(() => {
-    previewTimer = null;
-    activeBreathGuide = prev;
-  }, 3800);
+export async function previewBreathGuide(inhale:number,exhale:number,turn:number) {
+ stopPreview()
+ const id=previewId
+ await initAudio()
+ if(id!==previewId)return
+ const prev=activeBreathGuide
+ activeBreathGuide='breath'
+ const t=getCtx().currentTime+.05
+ scheduleBreath('inhale',t,inhale)
+ scheduleBreath('exhale',t+inhale+turn,exhale)
+ activeBreathGuide=prev
 }
 
-export function previewMilestone(style: MilestoneStyle) {
+let previewId = 0;
+export async function previewVoice() {
+  setMuted(false);
   stopPreview();
+  const id = previewId;
+  await initAudio();
+  if(id !== previewId) return;
+  const t = getCtx().currentTime + 0.06;
+  scheduleVoice('prepare',t);
+  scheduleVoice('inhale',t+1.25);
+  scheduleVoice('exhale',t+2.55);
+  scheduleVoice('relax',t+3.85);
+}
+export async function previewMilestone(style: MilestoneStyle) {
+  setMuted(false);
+  stopPreview();
+  const id = previewId;
+  await initAudio();
+  if(id !== previewId) return;
   const c = getCtx();
-  void c.resume();
   scheduleMilestone(20, style, c.currentTime + 0.05);
 }
 
 export function stopPreview() {
+  previewId++;
   if (previewTimer !== null) {
     clearTimeout(previewTimer);
     previewTimer = null;
@@ -1464,6 +1394,8 @@ export function stopPreview() {
   cancelScheduled();
   stopBackground();
 }
+
+export function audioTime(){return getCtx().currentTime}
 
 export function getAudioSink(): AudioSink {
   const c = getCtx();

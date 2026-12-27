@@ -42,7 +42,13 @@ function makeSink() {
     suspend: async () => undefined,
     resume: async () => undefined,
   };
-  return { sink, calls, setTime: (v: number) => { t = v; } };
+  return {
+    sink,
+    calls,
+    setTime: (v: number) => {
+      t = v;
+    },
+  };
 }
 
 const config: ExerciseConfig = {
@@ -59,9 +65,16 @@ let intervalCb: (() => void) | null = null;
 
 beforeEach(() => {
   vi.stubGlobal('window', {
-    setInterval: (cb: () => void) => { intervalCb = cb; return 1; },
+    setInterval: (cb: () => void) => {
+      intervalCb = cb;
+      return 1;
+    },
   });
-  vi.stubGlobal('document', { addEventListener: () => undefined, removeEventListener: () => undefined, visibilityState: 'visible' });
+  vi.stubGlobal('document', {
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    visibilityState: 'visible',
+  });
   vi.stubGlobal('requestAnimationFrame', () => 1);
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
   vi.stubGlobal('clearInterval', () => undefined);
@@ -248,3 +261,70 @@ describe('BreathEngine countdown cues', () => {
     expect(calls.some((c) => c.kind === 'tick')).toBe(false);
   });
 });
+it('antecipa uma retenção cronometrada sem duplicar a recuperação', () => {
+  const { sink, calls, setTime } = makeSink();
+  const engine = new BreathEngine(sink, config);
+  engine.start();
+  runTo(engine, setTime, 6);
+  engine.endRetentionNow();
+  expect(calls.filter((c) => c.kind === 'recovery')).toHaveLength(1);
+  engine.stop();
+});
+
+it('evita sobrepor últimas três e inspira e conclui com uma única fala', () => {
+  const { sink, calls, setTime } = makeSink();
+  const engine = new BreathEngine(sink, {
+    ...config,
+    method: 'box',
+    breathsPerRound: 4,
+    breathPaceMs: 2000,
+    fullSeconds: 2,
+    emptySeconds: 2,
+  });
+  engine.start();
+  runTo(engine, setTime, 35);
+  const voices = calls.filter((c) => c.kind === 'voice');
+  expect(voices.filter((c) => c.cue === 'last3')).toHaveLength(1);
+  expect(voices.filter((c) => c.cue === 'done')).toHaveLength(1);
+  expect(voices.filter((c) => c.cue === 'hold')).toHaveLength(8);
+  expect(new Set(voices.map((c) => c.at)).size).toBe(voices.length);
+});
+
+it('não anuncia conclusão ao interromper uma sessão', async () => {
+  const { sink, calls, setTime } = makeSink();
+  const engine = new BreathEngine(sink, config);
+  engine.start();
+  runTo(engine, setTime, 1);
+  await engine.pause();
+  await engine.resume();
+  engine.finishEarly();
+  expect(calls.some((c) => c.cue === 'done')).toBe(false);
+});
+
+it.each(['final', 'round', 'session'] as const)(
+  'navega pela pausa sem contar rounds ignorados: %s',
+  async (target) => {
+    const { sink, setTime } = makeSink();
+    const events: EngineEvent[] = [];
+    const engine = new BreathEngine(sink, { ...config, rounds: 3, meditationSeconds: 60 });
+    engine.onEvent((e) => events.push(e));
+    engine.start();
+    runTo(engine, setTime, 22);
+    await engine.pause();
+    engine.navigate(target);
+    expect(events.at(-1)).toMatchObject({
+      type: 'segment',
+      phase: target === 'final' ? 'MEDITATION' : 'BREATHING_INHALE',
+      round: target === 'session' ? 0 : target === 'round' ? 1 : 2,
+    });
+    await engine.resume();
+    setTime(25);
+    engine.finishEarly();
+    expect(events.at(-1)).toMatchObject({
+      type: 'complete',
+      retentionSeconds: target === 'session' ? [] : [10],
+      meditationSeconds: target === 'final' ? 3 : 0,
+      elapsedSeconds: target === 'session' ? 3 : 25,
+    });
+  },
+);
