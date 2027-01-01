@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeStats, loadConfig, saveConfig } from './storage';
+import { appendSession, computeStats, loadConfig, loadHistory, sanitizeConfig, saveConfig } from './storage';
+import { hydrateConfig } from './components/mindfulnessUi';
 import { DEFAULT_CONFIG, type SessionResult } from './types';
 
 function session(date: Date, retention: number[]): SessionResult {
@@ -63,5 +64,192 @@ describe('loadConfig', () => {
 
     saveConfig({ ...cfg, milestoneInterval: 5, milestoneStyle: 'both' });
     expect(loadConfig()).toMatchObject({ milestoneInterval: 5, milestoneStyle: 'both' });
+  });
+
+  it('preserves legacy configs and applies mindfulness defaults when fields are absent', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+
+    store.set(
+      'breathing.config.v1',
+      JSON.stringify({
+        rounds: 3,
+        meditationSeconds: 600,
+        finalMode: 'meditation',
+        soundscape: 'ocean',
+        ambienceVolume: 0.55,
+      }),
+    );
+
+    const cfg = loadConfig();
+    expect(cfg.finalMode).toBe('meditation');
+    expect(cfg.soundscape).toBe('ocean');
+    expect(cfg.ambienceVolume).toBe(0.55);
+    expect(cfg.mindfulnessFrequency).toBe('moderate');
+    expect(cfg.mindfulnessVoice).toBe(true);
+    expect(cfg.mindfulnessText).toBe(true);
+    expect(cfg.mindfulnessVolume).toBe(0.8);
+    expect(cfg.mindfulnessBell).toBe(true);
+  });
+
+  it('persists mindfulness config and sanitizes invalid mindfulness values', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+
+    saveConfig({
+      ...DEFAULT_CONFIG,
+      method: 'none',
+      meditationSeconds: 600,
+      finalMode: 'mindfulness',
+      mindfulnessFrequency: 'low',
+      mindfulnessVoice: false,
+      mindfulnessText: true,
+      mindfulnessVolume: 0.45,
+      mindfulnessBell: false,
+    });
+
+    expect(loadConfig()).toMatchObject({
+      method: 'none',
+      meditationSeconds: 600,
+      finalMode: 'mindfulness',
+      mindfulnessFrequency: 'low',
+      mindfulnessVoice: false,
+      mindfulnessText: true,
+      mindfulnessVolume: 0.45,
+      mindfulnessBell: false,
+    });
+
+    store.set(
+      'breathing.config.v1',
+      JSON.stringify({
+        finalMode: 'mindfulness',
+        mindfulnessFrequency: 'extreme',
+        mindfulnessVoice: 'yes',
+        mindfulnessText: 1,
+        mindfulnessVolume: 2.5,
+        mindfulnessBell: null,
+      }),
+    );
+
+    expect(loadConfig()).toMatchObject({
+      finalMode: 'mindfulness',
+      mindfulnessFrequency: 'moderate',
+      mindfulnessVoice: true,
+      mindfulnessText: true,
+      mindfulnessVolume: 1,
+      mindfulnessBell: true,
+    });
+
+    expect(
+      sanitizeConfig({
+        mindfulnessVolume: -0.4,
+      }).mindfulnessVolume,
+    ).toBe(0);
+
+    expect(
+      sanitizeConfig({
+        mindfulnessVolume: Number.NaN,
+      }).mindfulnessVolume,
+    ).toBe(0.8);
+  });
+
+  it('persists mindfulness sessions in history with empty or populated retentions', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+
+    appendSession({
+      method: 'none',
+      finalMode: 'mindfulness',
+      rounds: 0,
+      totalSeconds: 605,
+      retentionSeconds: [],
+      meditationSeconds: 600,
+      date: today.toISOString(),
+    });
+
+    const history = loadHistory();
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      method: 'none',
+      finalMode: 'mindfulness',
+      meditationSeconds: 600,
+      retentionSeconds: [],
+    });
+  });
+
+  it('defaults phaseSecondCount to true for legacy configs, persists toggles, and sanitizes invalid values', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+
+    // Config legado sem o campo novo -> ligado por padrão
+    store.set('breathing.config.v1', JSON.stringify({ method: 'box', rounds: 1, breathsPerRound: 12 }));
+    expect(loadConfig().phaseSecondCount).toBe(true);
+    expect(hydrateConfig({ method: 'four' }).phaseSecondCount).toBe(true);
+
+    // Persistência explícita desligado / ligado
+    saveConfig({ ...DEFAULT_CONFIG, method: 'box', phaseSecondCount: false });
+    expect(loadConfig().phaseSecondCount).toBe(false);
+    expect(hydrateConfig({ method: 'box', phaseSecondCount: false }).phaseSecondCount).toBe(false);
+
+    saveConfig({ ...DEFAULT_CONFIG, method: 'four', phaseSecondCount: true });
+    expect(loadConfig().phaseSecondCount).toBe(true);
+
+    // Valores inválidos caem no padrão (true)
+    expect(sanitizeConfig({ phaseSecondCount: 'yes' as unknown as boolean }).phaseSecondCount).toBe(true);
+    expect(sanitizeConfig({ phaseSecondCount: 0 as unknown as boolean }).phaseSecondCount).toBe(true);
+    expect(sanitizeConfig({ phaseSecondCount: null as unknown as boolean }).phaseSecondCount).toBe(true);
+    expect(hydrateConfig({ phaseSecondCount: 'no' as unknown as boolean }).phaseSecondCount).toBe(true);
+  });
+
+  it('defaults wimFourCycles to 0 for legacy configs, persists 0..12, and sanitizes invalid/out-of-range values', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+
+    // Config legado sem wimFourCycles -> desligado (0)
+    store.set(
+      'breathing.config.v1',
+      JSON.stringify({ method: 'wim', finalMode: 'mindfulness', meditationSeconds: 300 }),
+    );
+    expect(loadConfig().wimFourCycles).toBe(0);
+
+    // Persistência explícita dentro da faixa 1..12 e desligado (0)
+    saveConfig({
+      ...DEFAULT_CONFIG,
+      method: 'wim',
+      finalMode: 'mindfulness',
+      meditationSeconds: 600,
+      wimFourCycles: 4,
+    });
+    expect(loadConfig().wimFourCycles).toBe(4);
+
+    saveConfig({ ...DEFAULT_CONFIG, wimFourCycles: 12 });
+    expect(loadConfig().wimFourCycles).toBe(12);
+
+    saveConfig({ ...DEFAULT_CONFIG, wimFourCycles: 0 });
+    expect(loadConfig().wimFourCycles).toBe(0);
+
+    // Sanitização de valores inválidos ou fora do intervalo
+    expect(sanitizeConfig({ wimFourCycles: -4 }).wimFourCycles).toBe(0);
+    expect(sanitizeConfig({ wimFourCycles: 25 }).wimFourCycles).toBe(12);
+    expect(sanitizeConfig({ wimFourCycles: 3.6 }).wimFourCycles).toBe(4);
+    expect(sanitizeConfig({ wimFourCycles: 0.4 }).wimFourCycles).toBe(0);
+    expect(sanitizeConfig({ wimFourCycles: Number.NaN }).wimFourCycles).toBe(0);
+    expect(sanitizeConfig({ wimFourCycles: '4' as unknown as number }).wimFourCycles).toBe(0);
+    expect(sanitizeConfig({ wimFourCycles: null as unknown as number }).wimFourCycles).toBe(0);
   });
 });

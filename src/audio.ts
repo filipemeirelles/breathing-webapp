@@ -1,6 +1,13 @@
 import type { AudioSink, FinalPhaseAudioOptions, VoiceCue } from './engine/breathEngine';
 import { pickClip } from './clips';
-import type { BreathGuideStyle, MilestoneStyle, NapAudioMode, Soundscape } from './types';
+import type {
+  BreathGuideStyle,
+  MilestoneStyle,
+  MindfulnessAudioFailureReason,
+  NapAudioMode,
+  Soundscape,
+} from './types';
+import { DEFAULT_CONFIG } from './types';
 
 /**
  * Grafo de áudio em 4 camadas:
@@ -25,12 +32,22 @@ type AmbienceMode = 'breathing' | 'hold' | 'meditation';
 let ctx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
 let guideBus: GainNode | null = null;
+let mindfulnessBus: GainNode | null = null;
+let ambienceDuckGain: GainNode | null = null;
 let ambienceBus: GainNode | null = null;
 let reverbSend: GainNode | null = null;
 
 let inhaleBuffer: AudioBuffer | null = null;
 /** Sopros e locuções gravados, por nome de arquivo (sem extensão). */
 const clipBuffers = new Map<string, AudioBuffer>();
+/** Clipes locais de mindfulness (em public/audio/mindfulness/{id}.mp3), reutilizados por frase. */
+const mindfulnessBuffers = new Map<string, AudioBuffer>();
+const mindfulnessFailed = new Set<string>();
+const mindfulnessLoading = new Map<string, Promise<AudioBuffer | null>>();
+const mindfulnessSources = new Map<AudioBufferSourceNode, number>();
+let mindfulnessPlaybackToken = 0;
+let activeMindfulnessVolume = DEFAULT_CONFIG.mindfulnessVolume;
+let activeMindfulnessVoice = DEFAULT_CONFIG.mindfulnessVoice;
 
 const durations = [1,2,3,4,6,9,12];
 const INHALE_CLIPS = ['breath-top', ...durations.map(d=>'breath-inhale-'+d+'s')];
@@ -38,6 +55,15 @@ const EXHALE_CLIPS = durations.map(d=>'breath-exhale-'+d+'s');
 const RECOVERY_CLIP = 'breath-recovery';
 const SHIPPED_VOICE_CUES:VoiceCue[] = ['inhale','exhale','hold','deep','release','prepare','last3','natural','meditate','relax','start','next','last','more','done'];
 const SHIPPED_COUNT_CLIPS = Array.from({length:12},(_,i)=>'count-'+(i+1)*5);
+const PHASE_SECOND_MIN = 2;
+const PHASE_SECOND_MAX = 12;
+const SHIPPED_SECOND_CLIPS = Array.from(
+  { length: PHASE_SECOND_MAX - PHASE_SECOND_MIN + 1 },
+  (_, i) => `second-${i + PHASE_SECOND_MIN}`,
+);
+/** Atraso máximo tolerado para um segundo falado; além disso pula para não empilhar. */
+const PHASE_SECOND_MAX_LATE_SEC = 0.15;
+const PHASE_SECOND_MAX_RATE = 1.35;
 
 const NUMBER_WORDS_PT: Record<number, string> = {
   5: 'cinco',
@@ -76,6 +102,8 @@ let napGain: GainNode | null = null;
 
 /** Fontes agendadas ainda não iniciadas, para cancelamento no stop(). */
 const scheduledSources = new Map<AudioScheduledSourceNode, number>();
+/** Fontes agendadas especificamente para o gongo de encerramento (closing = true). */
+const closingGongSources = new Map<AudioScheduledSourceNode, number>();
 /** Timers de fala via Web Speech API (fallback quando não há MP3 de contagem). */
 const scheduledSpeechTimers = new Set<number>();
 
@@ -83,6 +111,11 @@ const BREATH_GAIN = 0.85;
 /** Os clipes gravados vêm normalizados a −20 LUFS; o sopro fica um pouco abaixo da voz. */
 const CLIP_BREATH_GAIN = 0.82;
 const VOICE_GAIN = 0.9;
+const MINDFULNESS_VOICE_GAIN = 0.95;
+/** Redução suave do ambiente durante as falas de mindfulness (−9 dB). */
+const MINDFULNESS_DUCK_GAIN = 0.35;
+/** Atraso máximo aceito após o carregamento assíncrono de um clipe de mindfulness. */
+const MINDFULNESS_MAX_LATE_SEC = 1.5;
 /** Enquanto a voz fala junto, o sopro recua (−6 dB) para a palavra não ser encoberta. */
 const VOICE_DUCK = 0.5;
 /** Instante da última locução agendada: o sopro que começa junto com ela abaixa. */
@@ -167,9 +200,17 @@ function buildGraph(c: AudioContext) {
   guideBus = c.createGain();
   guideBus.connect(masterGain);
 
+  mindfulnessBus = c.createGain();
+  mindfulnessBus.gain.value = activeMindfulnessVolume * MINDFULNESS_VOICE_GAIN;
+  mindfulnessBus.connect(masterGain);
+
+  ambienceDuckGain = c.createGain();
+  ambienceDuckGain.gain.value = 1;
+  ambienceDuckGain.connect(masterGain);
+
   ambienceBus = c.createGain();
   ambienceBus.gain.value = 0.7;
-  ambienceBus.connect(masterGain);
+  ambienceBus.connect(ambienceDuckGain);
 
   const convolver = c.createConvolver();
   convolver.buffer = makeImpulse(c, 3.6, 2.4);
@@ -205,6 +246,16 @@ function getMaster(): GainNode {
 function getGuide(): GainNode {
   getCtx();
   return guideBus!;
+}
+
+function getMindfulnessBus(): GainNode {
+  getCtx();
+  return mindfulnessBus!;
+}
+
+function getAmbienceDuck(): GainNode {
+  getCtx();
+  return ambienceDuckGain!;
 }
 
 function getAmbience(): GainNode {
@@ -297,6 +348,7 @@ export async function initAudio() {
     RECOVERY_CLIP,
     ...SHIPPED_VOICE_CUES.map((cue) => 'voice-'+cue),
     ...SHIPPED_COUNT_CLIPS,
+    ...SHIPPED_SECOND_CLIPS,
   ];
   const pending = names.filter((n) => !clipBuffers.has(n));
   // Cada arquivo é opcional: se faltar (ou a rede falhar) o motor cai nos
@@ -324,6 +376,153 @@ export function setAmbienceVolume(volume: number) {
   const c = getCtx();
   const v = Math.max(0, Math.min(1, volume));
   getAmbience().gain.setTargetAtTime(v * v * 1.4, c.currentTime, 0.1);
+}
+
+/** Volume independente da voz guiada de mindfulness (0–1). */
+export function setMindfulnessVolume(volume: number) {
+  const v = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : DEFAULT_CONFIG.mindfulnessVolume));
+  activeMindfulnessVolume = v;
+  const c = getCtx();
+  getMindfulnessBus().gain.setTargetAtTime(v * MINDFULNESS_VOICE_GAIN, c.currentTime, 0.08);
+}
+
+/** Ativa ou silencia a voz guiada de mindfulness em tempo real (sem disparar fallback de erro). */
+export function setMindfulnessVoice(enabled: boolean) {
+  activeMindfulnessVoice = Boolean(enabled);
+  if (!activeMindfulnessVoice) {
+    stopMindfulnessAudio();
+  }
+}
+
+/** Caminho local de um clipe de mindfulness por identificador estável de frase. */
+export function mindfulnessClipUrl(id: string): string {
+  const base = import.meta.env.BASE_URL ?? './';
+  const file = /\.(mp3|ogg|wav|m4a|opus)$/i.test(id) ? id : `${id}.mp3`;
+  return `${base}audio/mindfulness/${encodeURIComponent(file)}`;
+}
+
+async function loadMindfulnessBuffer(id: string): Promise<AudioBuffer | null> {
+  const cached = mindfulnessBuffers.get(id);
+  if (cached) return cached;
+  if (mindfulnessFailed.has(id)) return null;
+  const inflight = mindfulnessLoading.get(id);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<AudioBuffer | null> => {
+    try {
+      const buffer = await loadBuffer(mindfulnessClipUrl(id));
+      mindfulnessBuffers.set(id, buffer);
+      return buffer;
+    } catch {
+      mindfulnessFailed.add(id);
+      return null;
+    } finally {
+      mindfulnessLoading.delete(id);
+    }
+  })();
+
+  mindfulnessLoading.set(id, task);
+  return task;
+}
+
+/** Pré-carrega clipes locais de mindfulness sem interromper a sessão se algum faltar. */
+export async function preloadMindfulnessCues(ids: string[]): Promise<void> {
+  const unique = Array.from(new Set(ids)).filter(Boolean);
+  await Promise.allSettled(unique.map((id) => loadMindfulnessBuffer(id)));
+}
+
+function playMindfulnessBuffer(buffer: AudioBuffer, atTime: number, volume: number) {
+  const c = getCtx();
+  const t = Math.max(atTime, c.currentTime);
+  const v = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : activeMindfulnessVolume));
+  activeMindfulnessVolume = v;
+  getMindfulnessBus().gain.setTargetAtTime(v * MINDFULNESS_VOICE_GAIN, c.currentTime, 0.05);
+
+  // Garante que nenhuma fala anterior sobreponha a nova orientação.
+  for (const [prev, prevStart] of mindfulnessSources) {
+    if (prevStart >= t) {
+      try { prev.stop(); } catch { /* ignore */ }
+      try { prev.disconnect(); } catch { /* ignore */ }
+      mindfulnessSources.delete(prev);
+    } else {
+      try { prev.stop(t); } catch { /* ignore */ }
+    }
+  }
+
+  const source = c.createBufferSource();
+  source.buffer = buffer;
+  source.connect(getMindfulnessBus());
+
+  if (v > 0.001) {
+    const duck = getAmbienceDuck();
+    const duckStart = Math.max(c.currentTime, t - 0.15);
+    const speechEnd = t + Math.max(0.1, buffer.duration);
+    duck.gain.cancelScheduledValues(duckStart);
+    duck.gain.setTargetAtTime(MINDFULNESS_DUCK_GAIN, duckStart, 0.18);
+    duck.gain.setTargetAtTime(1, speechEnd, 0.35);
+  }
+
+  mindfulnessSources.set(source, t);
+  source.addEventListener('ended', () => {
+    mindfulnessSources.delete(source);
+  });
+  source.start(t);
+}
+
+/**
+ * Agenda uma orientação local de mindfulness. Se o clipe não existir ou falhar,
+ * chama `onFailure` para a UI exibir o texto sem afetar o relógio da sessão.
+ */
+function scheduleMindfulnessCue(
+  id: string,
+  atTime: number,
+  volume: number,
+  onFailure?: (reason: MindfulnessAudioFailureReason) => void,
+) {
+  if (!activeMindfulnessVoice) return;
+  const cached = mindfulnessBuffers.get(id);
+  if (cached) {
+    if (getCtx().currentTime - atTime > MINDFULNESS_MAX_LATE_SEC) {
+      onFailure?.('late');
+      return;
+    }
+    playMindfulnessBuffer(cached, atTime, volume);
+    return;
+  }
+  if (mindfulnessFailed.has(id)) {
+    onFailure?.('missing');
+    return;
+  }
+
+  const token = mindfulnessPlaybackToken;
+  void loadMindfulnessBuffer(id).then((buffer) => {
+    if (token !== mindfulnessPlaybackToken || !activeMindfulnessVoice) return;
+    if (!buffer) {
+      onFailure?.('load_error');
+      return;
+    }
+    const c = getCtx();
+    if (c.currentTime - atTime > MINDFULNESS_MAX_LATE_SEC) {
+      onFailure?.('late');
+      return;
+    }
+    playMindfulnessBuffer(buffer, atTime, volume);
+  });
+}
+
+/** Interrompe imediatamente qualquer fala de mindfulness ativa/agendada e restaura o ambiente. */
+export function stopMindfulnessAudio() {
+  mindfulnessPlaybackToken++;
+  for (const source of mindfulnessSources.keys()) {
+    try { source.stop(); } catch { /* já encerrado */ }
+    try { source.disconnect(); } catch { /* ignore */ }
+  }
+  mindfulnessSources.clear();
+  if (ctx && ambienceDuckGain) {
+    const now = ctx.currentTime;
+    ambienceDuckGain.gain.cancelScheduledValues(now);
+    ambienceDuckGain.gain.setTargetAtTime(1, now, 0.12);
+  }
 }
 
 function makeLoop(kind: NoiseKind): AudioBufferSourceNode {
@@ -596,6 +795,7 @@ export function stopBackground() {
   binauralGain = null;
   activeSoundscape = 'none';
   stopNapAudio(c.currentTime);
+  stopMindfulnessAudio();
   cancelSpeech();
 }
 
@@ -814,7 +1014,9 @@ function enterFinalPhase(options: FinalPhaseAudioOptions, atTime: number) {
     schedulePowerNapEntry(t);
   }
 
-  buildNapInduction(options.napAudio, t, options.durationSec, options.mode === 'powernap');
+  if (options.mode !== 'mindfulness') {
+    buildNapInduction(options.napAudio, t, options.durationSec, options.mode === 'powernap');
+  }
 }
 
 /**
@@ -1024,6 +1226,21 @@ function scheduleVoice(cue: VoiceCue, atTime: number) {
   if (playClip('voice-'+cue, 1, atTime, VOICE_GAIN)) lastVoiceTime = atTime;
 }
 
+/**
+ * Contagem falada de segundo (`2..12`) sincronizada no relógio do AudioContext.
+ * Usa `public/audio/guia/second-{2..12}.mp3`; ignora segundos atrasados ou sem arquivo.
+ */
+function schedulePhaseSecond(second: number, atTime: number) {
+  if (!Number.isInteger(second) || second < PHASE_SECOND_MIN || second > PHASE_SECOND_MAX) return;
+  const c = getCtx();
+  if (atTime < c.currentTime - PHASE_SECOND_MAX_LATE_SEC) return;
+  const key = `second-${second}`;
+  const buffer = clipBuffers.get(key);
+  if (!buffer) return;
+  const rate = Math.min(PHASE_SECOND_MAX_RATE, Math.max(1, buffer.duration / 0.94));
+  playClip(key, rate, atTime, VOICE_GAIN);
+}
+
 /** Fallback de fala em pt-BR via Web Speech API para contagem numérica. */
 function speakFallbackPt(text: string, atTime: number) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -1075,7 +1292,7 @@ function strike(
   level: number,
   reverb: number,
   attackSec = 0.008,
-) {
+): { sources: AudioScheduledSourceNode[]; startTime: number } {
   const c = getCtx();
   const t = Math.max(atTime, c.currentTime);
   const out = c.createGain();
@@ -1086,6 +1303,7 @@ function strike(
   out.connect(send);
   send.connect(getReverb());
 
+  const sources: AudioScheduledSourceNode[] = [];
   for (const p of partials) {
     for (const detune of [-0.4, 0.4]) {
       const osc = c.createOscillator();
@@ -1099,8 +1317,10 @@ function strike(
       osc.start(t);
       osc.stop(t + p.decay + 0.05);
       track(osc, t);
+      sources.push(osc);
     }
   }
+  return { sources, startTime: t };
 }
 
 /**
@@ -1248,12 +1468,32 @@ const GONG_CLOSING_FACTOR = 0.7;
 
 /** Gongo/tigela grave para abrir e fechar a meditação clássica. */
 function scheduleGong(atTime: number, closing = false) {
-  strike(atTime, 110, [
+  const { sources, startTime } = strike(atTime, 110, [
     { ratio: 1, gain: 0.55, decay: 9 },
     { ratio: 2.76, gain: 0.22, decay: 6 },
     { ratio: 5.4, gain: 0.09, decay: 3.5 },
     { ratio: 8.93, gain: 0.04, decay: 2 },
   ], closing ? GONG_LEVEL * GONG_CLOSING_FACTOR : GONG_LEVEL, 0.8);
+  if (closing) {
+    for (const src of sources) {
+      closingGongSources.set(src, startTime);
+      src.addEventListener('ended', () => closingGongSources.delete(src));
+    }
+  }
+}
+
+/** Cancela apenas gongos de encerramento ainda não iniciados, preservando demais sinos e sons. */
+export function cancelClosingGong() {
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  for (const [source, startTime] of closingGongSources) {
+    if (startTime > now) {
+      try { source.stop(); } catch { /* ignore */ }
+      try { source.disconnect(); } catch { /* ignore */ }
+      scheduledSources.delete(source);
+      closingGongSources.delete(source);
+    }
+  }
 }
 
 /** Sino curto e cristalino para transições genéricas. */
@@ -1293,10 +1533,12 @@ function scheduleTick(atTime: number, final: boolean) {
 /** Cancela apenas fontes ainda não iniciadas; as em curso tocam até o fim. */
 export function interruptGuide(){
   cancelSpeech()
+  stopMindfulnessAudio()
   for(const source of scheduledSources.keys()){
     try{source.stop()}catch{/* já encerrado */}
   }
   scheduledSources.clear()
+  closingGongSources.clear()
 }
 
 function cancelScheduled() {
@@ -1307,7 +1549,21 @@ function cancelScheduled() {
     if (startTime > now) {
       try { source.stop(); } catch { /* ignore */ }
       scheduledSources.delete(source);
+      closingGongSources.delete(source);
     }
+  }
+  let cancelledMindfulness = false;
+  for (const [source, startTime] of mindfulnessSources) {
+    if (startTime > now) {
+      try { source.stop(); } catch { /* ignore */ }
+      try { source.disconnect(); } catch { /* ignore */ }
+      mindfulnessSources.delete(source);
+      cancelledMindfulness = true;
+    }
+  }
+  if (cancelledMindfulness && mindfulnessSources.size === 0 && ambienceDuckGain) {
+    ambienceDuckGain.gain.cancelScheduledValues(now);
+    ambienceDuckGain.gain.setTargetAtTime(1, now, 0.12);
   }
 }
 
@@ -1370,10 +1626,10 @@ export async function previewVoice() {
   await initAudio();
   if(id !== previewId) return;
   const t = getCtx().currentTime + 0.06;
-  scheduleVoice('prepare',t);
-  scheduleVoice('inhale',t+1.25);
-  scheduleVoice('exhale',t+2.55);
-  scheduleVoice('relax',t+3.85);
+  scheduleVoice('prepare', t);
+  scheduleVoice('inhale', t + 1.6);
+  scheduleVoice('exhale', t + 2.9);
+  scheduleVoice('relax', t + 4.2);
 }
 export async function previewMilestone(style: MilestoneStyle) {
   setMuted(false);
@@ -1383,6 +1639,20 @@ export async function previewMilestone(style: MilestoneStyle) {
   if(id !== previewId) return;
   const c = getCtx();
   scheduleMilestone(20, style, c.currentTime + 0.05);
+}
+
+export async function previewPhaseSecondCount(seconds = 4) {
+  setMuted(false);
+  stopPreview();
+  const id = previewId;
+  await initAudio();
+  if (id !== previewId) return;
+  const t = getCtx().currentTime + 0.06;
+  scheduleVoice('inhale', t);
+  const max = Math.min(PHASE_SECOND_MAX, Math.max(PHASE_SECOND_MIN, Math.floor(seconds)));
+  for (let s = PHASE_SECOND_MIN; s <= max; s++) {
+    schedulePhaseSecond(s, t + (s - 1));
+  }
 }
 
 export function stopPreview() {
@@ -1403,12 +1673,17 @@ export function getAudioSink(): AudioSink {
     now: () => c.currentTime,
     scheduleBreath,
     scheduleVoice,
+    schedulePhaseSecond,
     scheduleMilestone,
     scheduleLastBreaths,
     scheduleApneaStart,
     enterFinalPhase,
     scheduleWakeChime,
+    scheduleMindfulnessCue,
+    stopMindfulness: stopMindfulnessAudio,
+    preloadMindfulness: preloadMindfulnessCues,
     scheduleGong,
+    cancelClosingGong,
     scheduleChime,
     scheduleTick,
     setAmbience,

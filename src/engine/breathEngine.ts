@@ -1,4 +1,17 @@
-import type { ExerciseConfig, FinalMode, FinalSoundscape, MilestoneStyle, NapAudioMode, Phase } from '../types';
+import type {
+  ExerciseConfig,
+  FinalMode,
+  FinalSoundscape,
+  MilestoneStyle,
+  MindfulnessAudioFailureReason,
+  MindfulnessCue,
+  MindfulnessFrequency,
+  NapAudioMode,
+  Phase,
+} from '../types';
+import { DEFAULT_CONFIG } from '../types';
+import { supportsPhaseSecondCount, type Method } from '../methods';
+import { getMindfulnessCues } from './mindfulness';
 import {
   WIM_TURN, buildTimeline,
   resolveRetention,
@@ -7,8 +20,19 @@ import {
   restartMeditation,
   restartPrepare,
   restartRelease,
+  restartTransitionFour,
   type Segment,
 } from './timeline';
+
+export type MindfulnessCueResolver = (
+  seconds: number,
+  frequency: MindfulnessFrequency,
+) => MindfulnessCue[];
+
+export interface BreathEngineOptions {
+  /** Injetável em testes para controlar roteiros de mindfulness sem depender dos dados fixos. */
+  getMindfulnessCues?: MindfulnessCueResolver;
+}
 
 /**
  * Saída de áudio que o motor agenda no relógio do AudioContext. Injetável
@@ -32,6 +56,8 @@ export interface AudioSink {
   scheduleBreath(type: 'inhale' | 'exhale' | 'recovery', atTime: number, durationSec: number): void;
   /** Locução ("Inspira", "Expira"...) tocando no instante `atTime`. */
   scheduleVoice(cue: VoiceCue, atTime: number): void;
+  /** Contagem falada sincronizada de segundo (`2..12`) dentro de uma fase curta compatível. */
+  schedulePhaseSecond?(second: number, atTime: number): void;
   /** Marco sonoro de contagem durante as respirações (ex.: 10, 20, 30...). */
   scheduleMilestone?(breath: number, style: MilestoneStyle, atTime: number, available?:number): void;
   /** Aviso sonoro distinto para as últimas 3 respirações do round. */
@@ -42,8 +68,21 @@ export interface AudioSink {
   enterFinalPhase?(options: FinalPhaseAudioOptions, atTime: number): void;
   /** Toque de despertar progressivo do Power Nap (etapas 1, 2 e 3 crescentes). */
   scheduleWakeChime?(atTime: number, stage: 1 | 2 | 3): void;
+  /** Agenda/toca uma orientação de mindfulness local (com fallback via `onFailure`). */
+  scheduleMindfulnessCue?(
+    id: string,
+    atTime: number,
+    volume: number,
+    onFailure?: (reason: MindfulnessAudioFailureReason) => void,
+  ): void;
+  /** Interrompe falas de mindfulness em andamento/agendadas e restaura o ambiente. */
+  stopMindfulness?(): void;
+  /** Pré-carrega clipes locais de mindfulness (erros são absorvidos internamente). */
+  preloadMindfulness?(ids: string[]): Promise<void>;
   /** `closing` = gongo de encerramento, mais suave que o de abertura. */
   scheduleGong(atTime: number, closing?: boolean): void;
+  /** Cancela apenas gongos de encerramento ainda não iniciados, preservando demais sinos e sons. */
+  cancelClosingGong?(): void;
   scheduleChime(atTime: number): void;
   /** Bipe curto de contagem regressiva; `final` marca o último segundo. */
   scheduleTick(atTime: number, final: boolean): void;
@@ -60,17 +99,43 @@ export type EngineEvent =
       phase: Phase;
       round: number;
       breath: number;
+      /** Método específico do segmento quando difere do método principal (ex.: 'four' na etapa intermediária). */
+      method?: Method;
       seconds: number;
       /** Duração do segmento em s; Infinity nas fases livres (count-up). */
       start: number; duration: number;
     }
-  | { type: 'tick'; seconds: number }
+  | {
+      type: 'tick';
+      seconds: number;
+      /** Tempo total decorrido na sessão em segundos inteiros (congelado durante a pausa). */
+      elapsedSeconds: number;
+      /** Tempo decorrido na etapa atual em segundos inteiros (congelado durante a pausa). */
+      stageElapsedSeconds: number;
+    }
+  | {
+      type: 'mindfulness';
+      /** Orientação ativa ou `null` ao sair/reiniciar a etapa de mindfulness. */
+      cue: MindfulnessCue | null;
+      /** Índice 0-based da orientação ativa (`-1` quando `cue === null`). */
+      index: number;
+      /** Total de orientações do roteiro atual (`0` quando inativo). */
+      total: number;
+      /**
+       * True quando a voz estava habilitada mas o clipe de áudio não pôde tocar.
+       * A UI deve mostrar `cue.text` como fallback sem interromper o relógio.
+       */
+      audioFallback: boolean;
+      audioError?: MindfulnessAudioFailureReason;
+    }
   | {
       type: 'complete';
       roundsCompleted: number;
       elapsedSeconds: number;
       retentionSeconds: number[];
       meditationSeconds: number;
+      enteredFinalPhase: boolean;
+      enteredFourPhase: boolean;
     };
 
 const LOOKAHEAD_VISIBLE_SEC = 0.2;
@@ -83,6 +148,12 @@ const LAST_BREATHS_WARNING = 3;
 const COUNTDOWN_TICKS = 3;
 /** No modo 'intro', a voz fala só nas primeiras respirações de cada round. */
 const VOICE_INTRO_BREATHS = 5;
+/** Atraso máximo tolerado para tocar uma fala de mindfulness; além disso pula para não empilhar ao voltar à aba. */
+const MINDFULNESS_MAX_LATE_SEC = 1.5;
+/** Limite de segundos falados (`public/audio/guia/second-2.mp3` até `second-12.mp3`). */
+const MAX_PHASE_SECOND_COUNT = 12;
+/** Atraso máximo tolerado para agendar um segundo falado sem empilhar. */
+const PHASE_SECOND_MAX_LATE_SEC = 0.15;
 
 /**
  * Relógio único da sessão: a timeline inteira vive em tempos absolutos do
@@ -107,10 +178,20 @@ export class BreathEngine {
   private startedAt = 0;
   private done = false;
   private paused = false;
+  private resolveMindfulnessCues: MindfulnessCueResolver;
+  private mindfulnessSeg: Segment | null = null;
+  private mindfulnessCues: MindfulnessCue[] = [];
+  private mindfulnessScheduleCursor = 0;
+  private mindfulnessEmittedIndex = -1;
+  private mindfulnessFailedReasons = new Map<number, MindfulnessAudioFailureReason>();
+  private mindfulnessGeneration = 0;
+  private mindfulnessClosingBellScheduled = false;
+  private enteredFourPhase = false;
 
-  constructor(sink: AudioSink, config: ExerciseConfig) {
+  constructor(sink: AudioSink, config: ExerciseConfig, options?: BreathEngineOptions) {
     this.sink = sink;
     this.cfg = config;
+    this.resolveMindfulnessCues = options?.getMindfulnessCues ?? getMindfulnessCues;
   }
 
   onEvent(cb: (e: EngineEvent) => void) {
@@ -120,6 +201,7 @@ export class BreathEngine {
   start() {
     const t0 = this.sink.now() + START_DELAY_SEC;
     this.startedAt = t0;
+    this.enteredFourPhase = false;
     this.segments = buildTimeline(this.cfg, t0);
     this.emitSegment(this.segments[0]);
     this.scheduleAhead();
@@ -134,12 +216,24 @@ export class BreathEngine {
     this.intervalId = null;
     this.rafId = null;
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.mindfulnessGeneration++;
+    this.mindfulnessClosingBellScheduled = false;
+    this.sink.stopMindfulness?.();
     this.sink.cancelScheduled();
     this.done = true;
   }
 
   elapsedSeconds() {
-    return Math.max(0,Math.floor(this.sink.now()-this.startedAt));
+    return Math.max(0, Math.floor(this.sink.now() - this.startedAt));
+  }
+
+  /** Tempo decorrido na etapa atual, em segundos (congelado durante a pausa). */
+  segmentElapsedSeconds() {
+    const seg = this.segments[this.index];
+    if (!seg) return 0;
+    const raw = this.sink.now() - seg.start;
+    if (!Number.isFinite(seg.end)) return Math.max(0, raw);
+    return Math.max(0, Math.min(seg.end - seg.start, raw));
   }
 
   // Um salto substitui a fila inteira. Nenhum round ignorado vira resultado.
@@ -150,19 +244,26 @@ export class BreathEngine {
     if(target==='session'){
       this.startedAt=now;
       this.retention=[];
+      this.enteredFourPhase=false;
       this.segments=buildTimeline(this.cfg,now);
     }else if(target==='final'){
       if(!this.cfg.meditationSeconds || current.phase==='MEDITATION')return;
       this.segments=restartMeditation(this.cfg,now);
     }else{
-      if(current.round<0 || current.phase==='MEDITATION')return;
-      this.retention=this.retention.slice(0,current.round);
-      this.segments=restartBreathing(this.cfg,current.round,now);
+      if(current.method==='four'){
+        this.segments=restartTransitionFour(this.cfg,now);
+      }else{
+        if(current.round<0 || current.phase==='MEDITATION')return;
+        this.retention=this.retention.slice(0,current.round);
+        this.segments=restartBreathing(this.cfg,current.round,now);
+      }
     }
+    this.resetMindfulnessState(true);
     this.index=this.scheduleCursor=0;
     this.sink.cancelScheduled();
     this.emitSegment(this.segments[0]);
     this.scheduleAhead();
+    this.syncMindfulnessUi(this.sink.now());
   }
 
   async pause() {
@@ -174,8 +275,17 @@ export class BreathEngine {
   async resume() {
     if (!this.paused) return;
     this.paused = false;
+    this.syncMindfulnessClosingBell();
     this.scheduleAhead();
     await this.sink.resume();
+  }
+
+  /** Atualiza o sino final do mindfulness na sessão atual (aplicado ao retomar, ou de imediato se ativa). */
+  setMindfulnessBell(enabled: boolean) {
+    this.cfg.mindfulnessBell = enabled;
+    if (!this.paused) {
+      this.syncMindfulnessClosingBell();
+    }
   }
 
   isPaused() {
@@ -219,8 +329,13 @@ export class BreathEngine {
       case 'HOLD_FULL': case 'HOLD_EMPTY': case 'TOP_UP':
       case 'BREATHING_INHALE':
       case 'BREATHING_EXHALE':
-        rebuilt = restartBreathing(this.cfg, seg.round, now);
-        spliceIdx = this.segments.findIndex((s) => s.round === seg.round);
+        if (seg.method === 'four') {
+          rebuilt = restartTransitionFour(this.cfg, now);
+          spliceIdx = this.segments.findIndex((s) => s.method === 'four');
+        } else {
+          rebuilt = restartBreathing(this.cfg, seg.round, now);
+          spliceIdx = this.segments.findIndex((s) => s.round === seg.round && !s.method);
+        }
         break;
       case 'APNEA':
         rebuilt = restartApnea(this.cfg, seg.round, now);
@@ -245,12 +360,14 @@ export class BreathEngine {
     }
 
     if (spliceIdx < 0) spliceIdx = this.index;
+    this.resetMindfulnessState(true);
     this.segments = [...this.segments.slice(0, spliceIdx), ...rebuilt];
     this.index = spliceIdx;
     this.scheduleCursor = spliceIdx;
     this.sink.cancelScheduled();
     this.emitSegment(this.segments[this.index]);
     this.scheduleAhead();
+    this.syncMindfulnessUi(this.sink.now());
   }
 
   /** Termina a sessão antecipadamente com resultado parcial. */
@@ -271,11 +388,13 @@ export class BreathEngine {
 
   private emitSegment(seg: Segment) {
     this.lastTickSeconds = -1;
+    if (seg.method === 'four') this.enteredFourPhase = true;
     this.emit({
       type: 'segment',
       phase: seg.phase,
       round: Math.max(0, seg.round),
       breath: seg.breath,
+      ...(seg.method ? { method: seg.method } : {}),
       seconds: this.displaySeconds(seg, seg.start),
       start:seg.start, duration: seg.end - seg.start,
     });
@@ -320,6 +439,7 @@ export class BreathEngine {
     }
 
     if (this.done) return;
+    this.syncMindfulnessUi(now);
     const seg = this.segments[this.index];
     const secs = this.displaySeconds(seg, now);
     const isTimed =
@@ -330,27 +450,37 @@ export class BreathEngine {
       seg.phase === 'PREPARE';
     if (isTimed && secs !== this.lastTickSeconds) {
       this.lastTickSeconds = secs;
-      this.emit({ type: 'tick', seconds: secs });
+      this.emit({
+        type: 'tick',
+        seconds: secs,
+        elapsedSeconds: this.elapsedSeconds(),
+        stageElapsedSeconds: Math.floor(this.segmentElapsedSeconds()),
+      });
     }
   }
 
   private finish(now: number, completed=false) {
     if (this.done) return;
     const seg = this.segments[this.index];
+    const enteredFinalPhase = seg?.phase === 'MEDITATION';
+    const enteredFourPhase = this.enteredFourPhase;
     let meditationActual = 0;
-    if (seg?.phase === 'MEDITATION') {
-      meditationActual = Math.round(Math.min(now, seg.end) - seg.start);
+    if (enteredFinalPhase) {
+      meditationActual = Math.max(0, Math.round(Math.min(now, seg.end) - seg.start));
     }
     const elapsed = Math.max(0, Math.round(now - this.startedAt));
     const retention = [...this.retention];
+    const endedInMindfulness = this.isMindfulness() && (enteredFinalPhase || this.cfg.method === 'none');
     this.stop();
-    if (completed && this.voiceOn()) this.sink.scheduleVoice('done',this.sink.now());
+    if (completed && this.voiceOn() && !endedInMindfulness) this.sink.scheduleVoice('done',this.sink.now());
     this.emit({
       type: 'complete',
       roundsCompleted: retention.length,
       elapsedSeconds: elapsed,
       retentionSeconds: retention,
       meditationSeconds: meditationActual,
+      enteredFinalPhase,
+      enteredFourPhase,
     });
   }
 
@@ -367,6 +497,7 @@ export class BreathEngine {
       this.scheduleAudioFor(seg);
       this.scheduleCursor++;
     }
+    this.scheduleMindfulnessAhead(now, horizon);
   }
 
   /** Bipes nos últimos segundos de uma fase com fim conhecido. */
@@ -399,6 +530,188 @@ export class BreathEngine {
     }
   }
 
+  private isMindfulness(): boolean {
+    return this.cfg.finalMode === 'mindfulness';
+  }
+
+  private mindfulnessFrequency(): MindfulnessFrequency {
+    const f = this.cfg.mindfulnessFrequency;
+    return f === 'low' || f === 'moderate' || f === 'high' ? f : DEFAULT_CONFIG.mindfulnessFrequency;
+  }
+
+  private mindfulnessVoiceOn(): boolean {
+    return typeof this.cfg.mindfulnessVoice === 'boolean'
+      ? this.cfg.mindfulnessVoice
+      : DEFAULT_CONFIG.mindfulnessVoice;
+  }
+
+  private mindfulnessBellOn(): boolean {
+    return typeof this.cfg.mindfulnessBell === 'boolean'
+      ? this.cfg.mindfulnessBell
+      : DEFAULT_CONFIG.mindfulnessBell;
+  }
+
+  private mindfulnessVolume(): number {
+    const v = this.cfg.mindfulnessVolume;
+    return typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(0, Math.min(1, v))
+      : DEFAULT_CONFIG.mindfulnessVolume;
+  }
+
+  private resetMindfulnessState(emitClear: boolean) {
+    const hadActive = this.mindfulnessEmittedIndex >= 0;
+    this.mindfulnessGeneration++;
+    this.sink.stopMindfulness?.();
+    this.mindfulnessSeg = null;
+    this.mindfulnessCues = [];
+    this.mindfulnessScheduleCursor = 0;
+    this.mindfulnessEmittedIndex = -1;
+    this.mindfulnessFailedReasons.clear();
+    this.mindfulnessClosingBellScheduled = false;
+    if (emitClear && hadActive) {
+      this.emit({
+        type: 'mindfulness',
+        cue: null,
+        index: -1,
+        total: 0,
+        audioFallback: false,
+      });
+    }
+  }
+
+  private initMindfulnessSegment(seg: Segment) {
+    if (this.mindfulnessSeg === seg) return;
+    const dur = seg.end - seg.start;
+    const raw =
+      Number.isFinite(dur) && dur > 0
+        ? this.resolveMindfulnessCues(Math.round(dur), this.mindfulnessFrequency())
+        : [];
+    const cues = raw
+      .filter((c) => Number.isFinite(c.at) && c.at >= 0 && c.at < dur)
+      .sort((a, b) => a.at - b.at);
+
+    this.mindfulnessSeg = seg;
+    this.mindfulnessCues = cues;
+    this.mindfulnessScheduleCursor = 0;
+    this.mindfulnessEmittedIndex = -1;
+    this.mindfulnessFailedReasons.clear();
+    this.mindfulnessGeneration++;
+    this.mindfulnessClosingBellScheduled = false;
+
+    if (this.mindfulnessVoiceOn() && cues.length > 0 && this.sink.preloadMindfulness) {
+      const uniqueIds = Array.from(new Set(cues.map((c) => c.id)));
+      void this.sink.preloadMindfulness(uniqueIds).catch(() => undefined);
+    }
+  }
+
+  private syncMindfulnessClosingBell() {
+    if (this.done || !this.isMindfulness()) return;
+    const seg = this.mindfulnessSeg;
+    if (!seg || !Number.isFinite(seg.end)) return;
+
+    const wantBell = this.mindfulnessBellOn();
+    if (wantBell && !this.mindfulnessClosingBellScheduled) {
+      if (seg.end > this.sink.now()) {
+        this.sink.scheduleGong(seg.end, true);
+        this.mindfulnessClosingBellScheduled = true;
+      }
+    } else if (!wantBell && this.mindfulnessClosingBellScheduled) {
+      this.sink.cancelClosingGong?.();
+      this.mindfulnessClosingBellScheduled = false;
+    }
+  }
+
+  private recordMindfulnessFailure(gen: number, idx: number, reason: MindfulnessAudioFailureReason) {
+    if (this.done || gen !== this.mindfulnessGeneration) return;
+    this.mindfulnessFailedReasons.set(idx, reason);
+    if (idx === this.mindfulnessEmittedIndex) {
+      const cue = this.mindfulnessCues[idx];
+      if (cue) {
+        this.emit({
+          type: 'mindfulness',
+          cue,
+          index: idx,
+          total: this.mindfulnessCues.length,
+          audioFallback: true,
+          audioError: reason,
+        });
+      }
+    }
+  }
+
+  private scheduleMindfulnessAhead(now: number, horizon: number) {
+    const seg = this.mindfulnessSeg;
+    if (!seg || this.mindfulnessCues.length === 0) return;
+    const voiceEnabled = this.mindfulnessVoiceOn();
+    const volume = this.mindfulnessVolume();
+    const gen = this.mindfulnessGeneration;
+
+    while (this.mindfulnessScheduleCursor < this.mindfulnessCues.length) {
+      const idx = this.mindfulnessScheduleCursor;
+      const cue = this.mindfulnessCues[idx];
+      const absAt = seg.start + cue.at;
+      if (absAt > horizon) break;
+      this.mindfulnessScheduleCursor++;
+
+      // Retorno de aba / atraso longo: descarta áudio atrasado para não empilhar falas.
+      if (absAt < now - MINDFULNESS_MAX_LATE_SEC) {
+        continue;
+      }
+      if (!voiceEnabled) continue;
+
+      if (!this.sink.scheduleMindfulnessCue) {
+        this.recordMindfulnessFailure(gen, idx, 'unsupported');
+        continue;
+      }
+      this.sink.scheduleMindfulnessCue(cue.id, absAt, volume, (reason) => {
+        this.recordMindfulnessFailure(gen, idx, reason);
+      });
+    }
+  }
+
+  private syncMindfulnessUi(now: number) {
+    if (this.done) return;
+    const activeSeg = this.segments[this.index];
+    if (!activeSeg || activeSeg.phase !== 'MEDITATION' || !this.isMindfulness()) return;
+    if (this.mindfulnessSeg !== activeSeg) {
+      this.initMindfulnessSegment(activeSeg);
+    }
+    if (this.mindfulnessCues.length === 0) return;
+
+    // Avança o cursor de áudio sobre falas já passadas (ex.: retorno de aba) sem empilhar.
+    while (
+      this.mindfulnessScheduleCursor < this.mindfulnessCues.length &&
+      activeSeg.start + this.mindfulnessCues[this.mindfulnessScheduleCursor].at < now - MINDFULNESS_MAX_LATE_SEC
+    ) {
+      this.mindfulnessScheduleCursor++;
+    }
+
+    let target = -1;
+    for (let i = 0; i < this.mindfulnessCues.length; i++) {
+      const cue = this.mindfulnessCues[i];
+      const absAt = activeSeg.start + cue.at;
+      if (absAt <= now + 1e-6 || (i === 0 && cue.at === 0)) {
+        target = i;
+      } else {
+        break;
+      }
+    }
+
+    if (target >= 0 && target !== this.mindfulnessEmittedIndex) {
+      this.mindfulnessEmittedIndex = target;
+      const cue = this.mindfulnessCues[target];
+      const err = this.mindfulnessFailedReasons.get(target);
+      this.emit({
+        type: 'mindfulness',
+        cue,
+        index: target,
+        total: this.mindfulnessCues.length,
+        audioFallback: err !== undefined,
+        ...(err ? { audioError: err } : {}),
+      });
+    }
+  }
+
   /** A locução vale para esta fase? `breath` só importa nas respirações ativas. */
   private voiceOn(breath?: number): boolean {
     const mode = this.cfg.voice;
@@ -407,12 +720,43 @@ export class BreathEngine {
     return true;
   }
 
+  private segmentMethod(seg: Segment): Method | undefined {
+    return seg.method ?? this.cfg.method;
+  }
+
+  /** A contagem falada dos segundos (2..N) está ativa para o método do segmento? */
+  private phaseSecondCountOn(seg?: Segment): boolean {
+    const method = seg ? this.segmentMethod(seg) : this.cfg.method;
+    if (!supportsPhaseSecondCount(method)) return false;
+    return typeof this.cfg.phaseSecondCount === 'boolean'
+      ? this.cfg.phaseSecondCount
+      : DEFAULT_CONFIG.phaseSecondCount;
+  }
+
+  /**
+   * Agenda a contagem falada (2, 3, ..., N) nos segundos seguintes de uma fase curta.
+   * O 1º segundo é sempre ocupado pelo comando inicial (Inspire / Segure / Expire).
+   */
+  private schedulePhaseSeconds(seg: Segment, dur: number) {
+    if (!this.phaseSecondCountOn(seg) || !this.voiceOn(seg.breath)) return;
+    if (!Number.isFinite(dur) || dur < 2) return;
+    const countTo = Math.min(MAX_PHASE_SECOND_COUNT, Math.floor(dur + 1e-6));
+    const now = this.sink.now();
+    for (let s = 2; s <= countTo; s++) {
+      const at = seg.start + (s - 1);
+      if (at < now - PHASE_SECOND_MAX_LATE_SEC) continue;
+      this.sink.schedulePhaseSecond?.(s, at);
+    }
+  }
+
   private scheduleAudioFor(seg: Segment) {
-    const turning=this.cfg.method==='wim'&&seg.phase.startsWith('BREATHING_')
-    const dur = seg.end - seg.start - (turning?WIM_TURN:0)
+    const segMethod = this.segmentMethod(seg);
+    const isTransitionFour = seg.method === 'four';
+    const turning = segMethod === 'wim' && seg.phase.startsWith('BREATHING_');
+    const dur = seg.end - seg.start - (turning ? WIM_TURN : 0);
     switch (seg.phase) {
       case 'PREPARE':
-        if (this.voiceOn() && dur>=1) {
+        if (this.voiceOn() && dur>=1 && !(this.cfg.method==='none' && this.isMindfulness())) {
           this.sink.scheduleVoice('prepare', seg.start);
           if (dur>=3 && this.cfg.method!=='none') this.sink.scheduleVoice('start',seg.end-1.45);
         }
@@ -424,29 +768,58 @@ export class BreathEngine {
         break;
       case 'HOLD_FULL':
       case 'HOLD_EMPTY':
-        if(dur>=1 && this.voiceOn(seg.breath)) this.sink.scheduleVoice('hold',seg.start);
+        if (dur >= 1 && this.voiceOn(seg.breath)) {
+          this.sink.scheduleVoice('hold', seg.start);
+          this.schedulePhaseSeconds(seg, dur);
+        }
         this.sink.scheduleChime(seg.start);
         break;
       case 'BREATHING_INHALE': {
         const isMilestone =
+          !isTransitionFour &&
           this.cfg.milestoneInterval > 0 &&
           seg.breath % this.cfg.milestoneInterval === 0 &&
           seg.breath < this.cfg.breathsPerRound;
+        const countingInhaleSeconds =
+          this.phaseSecondCountOn(seg) &&
+          this.voiceOn(seg.breath) &&
+          Number.isFinite(dur) &&
+          dur >= 2;
+        const milestoneStyle: MilestoneStyle | null = !isMilestone
+          ? null
+          : countingInhaleSeconds
+            ? this.cfg.milestoneStyle === 'voice'
+              ? null
+              : 'bell'
+            : this.cfg.milestoneStyle;
         const milestoneUsesVoice =
-          isMilestone && (this.cfg.milestoneStyle === 'voice' || this.cfg.milestoneStyle === 'both');
+          milestoneStyle === 'voice' || milestoneStyle === 'both';
         const isLastBreaths =
+          !isTransitionFour &&
           this.cfg.breathsPerRound > LAST_BREATHS_WARNING &&
           seg.breath === this.cfg.breathsPerRound - (LAST_BREATHS_WARNING - 1);
 
-        // Evita sobrepor "Inspira" com a locução numérica do marco (ex.: "Dez").
-        const announceLast = isLastBreaths && dur >= 1.45 && this.voiceOn(seg.breath) && !milestoneUsesVoice;
-        if (!milestoneUsesVoice && !announceLast && this.voiceOn(seg.breath)) {
+        // Quando a contagem por segundo está ativa e elegível na inspiração, prioriza
+        // sempre "Inspira" + segundos (2..N) em todos os ciclos, preservando apenas
+        // os sinais não vocais (sino do marco / toque de últimas 3). Nos demais modos,
+        // evita sobrepor "Inspira" com marcos vocais ou aviso vocal de últimas 3.
+        const announceLast =
+          !countingInhaleSeconds &&
+          isLastBreaths &&
+          dur >= 1.45 &&
+          this.voiceOn(seg.breath) &&
+          !milestoneUsesVoice;
+        const spokeInhale = !milestoneUsesVoice && !announceLast && this.voiceOn(seg.breath);
+        if (spokeInhale) {
           this.sink.scheduleVoice('inhale', seg.start);
         }
         this.sink.scheduleBreath('inhale', seg.start, dur);
+        if (spokeInhale) {
+          this.schedulePhaseSeconds(seg, dur);
+        }
         if (seg.breath === 1) this.sink.setAmbience('breathing', seg.start);
-        if (isMilestone) {
-          this.sink.scheduleMilestone?.(seg.breath, this.cfg.milestoneStyle, seg.start, dur);
+        if (milestoneStyle) {
+          this.sink.scheduleMilestone?.(seg.breath, milestoneStyle, seg.start, dur);
         }
         if (isLastBreaths) {
           if (this.sink.scheduleLastBreaths) this.sink.scheduleLastBreaths(seg.start);
@@ -460,6 +833,7 @@ export class BreathEngine {
       case 'BREATHING_EXHALE':
         if (this.voiceOn(seg.breath)) this.sink.scheduleVoice('exhale', seg.start);
         this.sink.scheduleBreath('exhale', seg.start, dur);
+        this.schedulePhaseSeconds(seg, dur);
         break;
       case 'APNEA':
         if (this.voiceOn()) this.sink.scheduleVoice('hold', seg.start);
@@ -483,14 +857,25 @@ export class BreathEngine {
           this.sink.scheduleVoice(seg.round+2===this.cfg.rounds?'last':'next',seg.end-1.5);
         }
         break;
-      case 'MEDITATION':
-        if (this.voiceOn() && dur>2) this.sink.scheduleVoice(this.cfg.finalMode==='powernap'?'relax':'meditate',seg.start);
-        if(this.voiceOn() && dur>=12 && this.cfg.finalMode==='meditation' && !this.cfg.medPace) this.sink.scheduleVoice('natural',seg.start+4);
+      case 'MEDITATION': {
+        const mindfulness = this.isMindfulness();
+        const finalSoundscape: FinalSoundscape =
+          this.cfg.method === 'none' && this.cfg.finalSoundscape === 'same'
+            ? this.cfg.soundscape
+            : this.cfg.finalSoundscape;
+        if (!mindfulness) {
+          if (this.voiceOn() && dur > 2) {
+            this.sink.scheduleVoice(this.cfg.finalMode === 'powernap' ? 'relax' : 'meditate', seg.start);
+          }
+          if (this.voiceOn() && dur >= 12 && this.cfg.finalMode === 'meditation' && !this.cfg.medPace) {
+            this.sink.scheduleVoice('natural', seg.start + 4);
+          }
+        }
         this.sink.enterFinalPhase?.(
           {
             mode: this.cfg.finalMode,
-            soundscape: this.cfg.finalSoundscape,
-            napAudio: this.cfg.napAudio,
+            soundscape: finalSoundscape,
+            napAudio: mindfulness ? 'none' : this.cfg.napAudio,
             durationSec: dur,
           },
           seg.start,
@@ -498,11 +883,15 @@ export class BreathEngine {
         this.sink.setAmbience('meditation', seg.start);
         if (this.cfg.finalMode === 'powernap') {
           this.schedulePowerNapWake(seg);
+        } else if (mindfulness) {
+          this.initMindfulnessSegment(seg);
+          this.syncMindfulnessClosingBell();
         } else {
           this.sink.scheduleGong(seg.start);
           if (Number.isFinite(seg.end)) this.sink.scheduleGong(seg.end, true);
         }
         break;
+      }
       default:
         break;
     }

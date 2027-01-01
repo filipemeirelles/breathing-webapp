@@ -1,5 +1,6 @@
 import type { ExerciseConfig, Phase } from '../types';
 import { UNLIMITED_MEDITATION } from '../types';
+import { activeWimFourCycles, methods, type Method } from '../methods';
 
 /**
  * Um segmento da sessão com início/fim em tempos absolutos do relógio de
@@ -17,6 +18,8 @@ export interface Segment {
   /** Infinity = fase livre (count-up), resolvida com resolveRetention. */
   end: number;
   countUp: boolean;
+  /** Método específico do segmento quando difere do método principal (ex.: 'four' na etapa intermediária). */
+  method?: Method;
 }
 
 interface Built {
@@ -24,8 +27,16 @@ interface Built {
   t: number;
 }
 
-function seg(phase: Phase, round: number, breath: number, start: number, end: number, countUp = false): Segment {
-  return { phase, round, breath, start, end, countUp };
+function seg(
+  phase: Phase,
+  round: number,
+  breath: number,
+  start: number,
+  end: number,
+  countUp = false,
+  method?: Method,
+): Segment {
+  return method ? { phase, round, breath, start, end, countUp, method } : { phase, round, breath, start, end, countUp };
 }
 
 /** As respirações ativas (inspire/expire) de um round, a partir de `t`. */
@@ -73,6 +84,30 @@ function buildRoundRelease(config: ExerciseConfig, round: number, t: number): Bu
   return { segs: [seg('RECOVERY_RELEASE', round, 0, t, end)], t: end };
 }
 
+/** Etapa intermediária opcional de 4-7-8 (4s/7s/8s = 19s/ciclo) entre Wim Hof e Mindfulness. */
+function buildTransitionFour(config: ExerciseConfig, t: number): Built {
+  const cycles = activeWimFourCycles(config);
+  if (cycles <= 0) return { segs: [], t };
+  const [, inhaleSec, fullSec, exhaleSec] = methods.four;
+  const segs: Segment[] = [];
+  const round = Math.max(0, config.rounds - 1);
+  for (let b = 1; b <= cycles; b++) {
+    segs.push(seg('BREATHING_INHALE', round, b, t, t + inhaleSec, false, 'four'));
+    t += inhaleSec;
+    segs.push(seg('HOLD_FULL', round, b, t, t + fullSec, false, 'four'));
+    t += fullSec;
+    segs.push(seg('BREATHING_EXHALE', round, b, t, t + exhaleSec, false, 'four'));
+    t += exhaleSec;
+  }
+  return { segs, t };
+}
+
+/** Após o último round Wim Hof: 4-7-8 opcional (sem preparo repetido) seguido da fase final. */
+function buildPostWimEnding(config: ExerciseConfig, t: number): Segment[] {
+  const four = buildTransitionFour(config, t);
+  return [...four.segs, ...buildEnding(config, four.t)];
+}
+
 /** Recuperação + soltar o ar + o que vem depois (próximo round ou fim). */
 function buildAfterApnea(config: ExerciseConfig, round: number, t: number): Segment[] {
   const out: Segment[] = [];
@@ -84,7 +119,7 @@ function buildAfterApnea(config: ExerciseConfig, round: number, t: number): Segm
   if (round + 1 < config.rounds) {
     out.push(...buildFromRound(config, round + 1, release.t));
   } else {
-    out.push(...buildEnding(config, release.t));
+    out.push(...buildPostWimEnding(config, release.t));
   }
   return out;
 }
@@ -179,7 +214,7 @@ export function restartRecovery(config: ExerciseConfig, round: number, t: number
   if (round + 1 < config.rounds) {
     out.push(...buildFromRound(config, round + 1, release.t));
   } else {
-    out.push(...buildEnding(config, release.t));
+    out.push(...buildPostWimEnding(config, release.t));
   }
   return out;
 }
@@ -192,9 +227,14 @@ export function restartRelease(config: ExerciseConfig, round: number, t: number)
   if (round + 1 < config.rounds) {
     out.push(...buildFromRound(config, round + 1, release.t));
   } else {
-    out.push(...buildEnding(config, release.t));
+    out.push(...buildPostWimEnding(config, release.t));
   }
   return out;
+}
+
+/** Reinicia a etapa intermediária de 4-7-8 do ciclo 1 até a fase final (Mindfulness). */
+export function restartTransitionFour(config: ExerciseConfig, t: number): Segment[] {
+  return buildPostWimEnding(config, t);
 }
 
 /** Reinicia a meditação do zero (fixa: volta ao tempo cheio; sem limite: volta a 0). */

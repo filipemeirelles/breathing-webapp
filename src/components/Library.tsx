@@ -1,14 +1,24 @@
 import { useState } from 'react';
 import type { ExerciseConfig, SessionResult } from '../types';
-import { label } from '../methods';
 import { formatDuration } from '../format';
 import { computeStats } from '../storage';
+import {
+  finalModeLabel,
+  getResultWimFourCycles,
+  getWimFourCycles,
+  hydrateConfig,
+  sessionLabel,
+} from './mindfulnessUi';
+
 type Routine = { name: string; config: ExerciseConfig };
 const key = 'breathing.routines.v2';
+
 function read(): Routine[] {
   try {
     const list = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return list.filter((r: Routine) => r?.name && r.config?.apneaTimesSeconds);
+    return list
+      .filter((r: Routine) => r?.name && r.config && typeof r.config === 'object')
+      .map((r: Routine) => ({ name: r.name, config: hydrateConfig(r.config) }));
   } catch {
     return [];
   }
@@ -27,6 +37,7 @@ export function Library({
   const [name, rename] = useState('');
   const [message, notify] = useState('');
   const [remove, confirm] = useState('');
+
   function write(next: Routine[]) {
     try {
       localStorage.setItem(key, JSON.stringify(next));
@@ -38,8 +49,10 @@ export function Library({
       notify('Não foi possível salvar neste navegador.');
     }
   }
+
   const stats = computeStats(history);
   const total = history.reduce((n, s) => n + s.totalSeconds, 0);
+
   return (
     <div className="library">
       <details id="rotinas">
@@ -63,27 +76,35 @@ export function Library({
             onClick={() =>
               list.some((r) => r.name === name.trim())
                 ? notify('Esse nome já existe. Escolha outro.')
-                : write([{ name: name.trim(), config }, ...list])
+                : write([{ name: name.trim(), config: hydrateConfig(config) }, ...list])
             }
           >
             Salvar
           </button>
         </div>
         <small role="status">{message}</small>
-        {list.map((r) => (
-          <div className="saved" key={r.name}>
-            <button type="button" onClick={() => load(r.config)}>
-              {r.name}
-              <small>{label(r.config)}</small>
-            </button>
-            <button
-              type="button"
-              onClick={() => (remove === r.name ? write(list.filter((item) => item !== r)) : confirm(r.name))}
-            >
-              {remove === r.name ? 'Confirmar exclusão' : 'Excluir'}
-            </button>
-          </div>
-        ))}
+        {list.map((r) => {
+          const routineFourCycles = getWimFourCycles(r.config);
+          return (
+            <div className="saved" key={r.name}>
+              <button type="button" onClick={() => load(hydrateConfig(r.config))}>
+                {r.name}
+                <small>
+                  {sessionLabel(r.config)}
+                  {routineFourCycles > 0
+                    ? ` · ${routineFourCycles} ${routineFourCycles === 1 ? 'ciclo' : 'ciclos'} 4-7-8`
+                    : ''}
+                </small>
+              </button>
+              <button
+                type="button"
+                onClick={() => (remove === r.name ? write(list.filter((item) => item !== r)) : confirm(r.name))}
+              >
+                {remove === r.name ? 'Confirmar exclusão' : 'Excluir'}
+              </button>
+            </div>
+          );
+        })}
       </details>
       <details id="historico">
         <summary>
@@ -96,31 +117,46 @@ export function Library({
             <p>
               {formatDuration(total)} de prática · {stats.streakDays} dia(s) em sequência
             </p>
-            {Array.from(new Set(history.map(label))).map((name) => (
-              <div className="saved" key={name}>
-                <span>{name}</span>
-                {history.filter((s) => label(s) === name).length}×
+            {Array.from(new Set(history.map(sessionLabel))).map((practice) => (
+              <div className="saved" key={practice}>
+                <span>{practice}</span>
+                {history.filter((s) => sessionLabel(s) === practice).length}×
               </div>
             ))}
-            {history.map((s, i) => (
-              <div key={i} className="saved">
-                <span>
-                  {label(s)}
-                  <small>
-                    {new Date(s.date).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} ·{' '}
-                    {formatDuration(s.totalSeconds)}
-                    {s.retentionSeconds.length > 0
-                      ? ' · Retenções ' + s.retentionSeconds.join(' / ') + ' s'
-                      : ''}
-                  </small>
-                </span>
-                {s.config && (
-                  <button type="button" onClick={() => load(s.config!)}>
-                    Usar
-                  </button>
-                )}
-              </div>
-            ))}
+            {history.map((s, i) => {
+              const fourCycles = getResultWimFourCycles(s);
+              const stageSummary =
+                s.meditationSeconds > 0
+                  ? s.method !== 'none'
+                    ? ` · ${finalModeLabel(s.finalMode)} ${formatDuration(s.meditationSeconds)}`
+                    : Math.abs(s.totalSeconds - s.meditationSeconds) >= 2
+                      ? ` · Etapa ${formatDuration(s.meditationSeconds)}`
+                      : ''
+                  : '';
+              return (
+                <div key={i} className="saved">
+                  <span>
+                    {sessionLabel(s)}
+                    <small>
+                      {new Date(s.date).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} ·{' '}
+                      {formatDuration(s.totalSeconds)}
+                      {s.retentionSeconds.length > 0
+                        ? ' · Retenções ' + s.retentionSeconds.join(' / ') + ' s'
+                        : ''}
+                      {fourCycles > 0
+                        ? ` · 4-7-8 (${fourCycles} ${fourCycles === 1 ? 'ciclo' : 'ciclos'})`
+                        : ''}
+                      {stageSummary}
+                    </small>
+                  </span>
+                  {s.config && (
+                    <button type="button" onClick={() => load(hydrateConfig(s.config!))}>
+                      Usar
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </>
         )}
       </details>

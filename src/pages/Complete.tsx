@@ -1,7 +1,7 @@
-import {title} from '../methods';
 import type { FinalMode, SessionResult } from '../types';
 import { formatClock, formatDuration } from '../format';
 import { IconCheck, IconUndo } from '../components/Icons';
+import { finalModeLabel, getResultWimFourCycles, sessionLabel } from '../components/mindfulnessUi';
 import './Complete.css';
 
 interface Props {
@@ -15,12 +15,41 @@ interface Props {
 
 export default function Complete({ result, finalMode = 'meditation', previousBest, onRepeat, onHome }: Props) {
   const { rounds, totalSeconds, retentionSeconds, meditationSeconds } = result;
+  const resolvedFinalMode = result.finalMode ?? finalMode;
   const best = Math.max(0, ...retentionSeconds);
   const average = retentionSeconds.length
     ? Math.round(retentionSeconds.reduce((a, b) => a + b, 0) / retentionSeconds.length)
     : 0;
   const isRecord = best > 0 && previousBest > 0 && best > previousBest;
   const scale = Math.max(best, previousBest, 1);
+
+  const finalStatLabel =
+    resolvedFinalMode === 'powernap'
+      ? 'power nap'
+      : resolvedFinalMode === 'mindfulness'
+        ? 'mindfulness'
+        : 'meditação';
+  const wimFourCycles = getResultWimFourCycles(result);
+  const practiceLabel = sessionLabel(result);
+
+  let subtitle: string;
+  if (result.method === 'none') {
+    subtitle =
+      resolvedFinalMode === 'mindfulness'
+        ? 'Mindfulness guiado · leve essa atenção serena para o restante do dia.'
+        : finalModeLabel(resolvedFinalMode);
+  } else if (result.method && result.method !== 'wim') {
+    subtitle = practiceLabel;
+  } else if (rounds === 0) {
+    subtitle =
+      meditationSeconds > 0 || result.enteredFinalPhase || result.enteredFourPhase
+        ? practiceLabel
+        : 'Encerrada antes da primeira retenção. Tudo bem — volte quando quiser.';
+  } else if (wimFourCycles > 0) {
+    subtitle = `${practiceLabel} · Você completou ${rounds === 1 ? '1 round' : `${rounds} rounds`}. Repare como o corpo está agora.`;
+  } else {
+    subtitle = `Você completou ${rounds === 1 ? '1 round' : `${rounds} rounds`}. Repare como o corpo está agora.`;
+  }
 
   return (
     <div className="complete-page">
@@ -30,11 +59,7 @@ export default function Complete({ result, finalMode = 'meditation', previousBes
         </div>
 
         <h2 className="complete-title">Sessão concluída</h2>
-        <p className="complete-sub">
-          {result.method && result.method!=='wim' ? (result.method==='none' ? (finalMode==='powernap'?'Power Nap':'Meditação'):title(result.method)) : rounds === 0
-            ? 'Encerrada antes da primeira retenção. Tudo bem — volte quando quiser.'
-            : `Você completou ${rounds === 1 ? '1 round' : `${rounds} rounds`}. Repare como o corpo está agora.`}
-        </p>
+        <p className="complete-sub">{subtitle}</p>
 
         {isRecord && (
           <div className="record-badge" role="status">
@@ -62,7 +87,7 @@ export default function Complete({ result, finalMode = 'meditation', previousBes
           {meditationSeconds > 0 && (
             <div className="stat">
               <span className="stat-value">{formatDuration(meditationSeconds)}</span>
-              <span className="stat-label">{finalMode === 'powernap' ? 'power nap' : 'meditação'}</span>
+              <span className="stat-label">{finalStatLabel}</span>
             </div>
           )}
         </div>
