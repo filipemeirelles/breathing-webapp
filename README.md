@@ -6,7 +6,7 @@ Escolha Wim Hof, Box Breathing, 4-7-8, Coerente, Expiração longa, Suspiro dupl
 
 Em Rotinas, dê um nome à configuração e salve. Toque na rotina para carregá-la e confira antes de começar. O histórico preserva até 100 sessões locais. Os dados ficam no navegador, por endereço e porta. Sessões antigas sem método são identificadas como Wim Hof e não permitem recuperar ajustes ausentes. O alarme do Power Nap depende do navegador permanecer ativo.
 
-Uma técnica por sessão com descanso opcional. O [estudo de Balban e colaboradores](https://hubermanlab.stanford.edu/publications/brief-structured-respiration-practices-enhance-mood-and-reduce-physiological-arousal) comparou práticas separadas. Não demonstra vantagem de encadear protocolos. Os tempos iniciais são opções editáveis.
+Uma técnica por sessão com descanso opcional. Ao combinar **Wim Hof** com **Mindfulness guiado**, é possível ativar opcionalmente uma transição intermediária de **4-7-8** (`Wim Hof → 4-7-8 → Mindfulness`, desligada por padrão, com 4 ciclos editáveis de 1 a 12 e contagem falada dos segundos ajustável para o 4-7-8), salva em rotinas e histórico. O [estudo de Balban e colaboradores](https://hubermanlab.stanford.edu/publications/brief-structured-respiration-practices-enhance-mood-and-reduce-physiological-arousal) comparou práticas separadas. Não demonstra vantagem de encadear protocolos. Os tempos iniciais são opções editáveis.
 
 ## Rodando
 

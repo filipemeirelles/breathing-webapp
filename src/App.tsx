@@ -3,6 +3,7 @@ import type { ExerciseConfig, SessionResult } from './types';
 import Setup from './pages/Setup';
 import Exercise from './pages/Exercise';
 import Complete from './pages/Complete';
+import { hydrateConfig } from './components/mindfulnessUi';
 import { appendSession, computeStats, loadHistory } from './storage';
 import { initAudio } from './audio';
 
@@ -17,7 +18,7 @@ export default function App() {
   const [runId, setRunId] = useState(0);
 
   function handleStart(cfg: ExerciseConfig) {
-    setConfig(cfg);
+    setConfig(hydrateConfig(cfg));
     setRunId((n) => n + 1);
     setScreen('exercise');
   }
@@ -52,7 +53,7 @@ export default function App() {
     page = (
       <Complete
         result={result}
-        finalMode={config?.finalMode}
+        finalMode={result.finalMode ?? config?.finalMode}
         previousBest={previousBest}
         onRepeat={() => void handleRepeat()}
         onHome={handleHome}

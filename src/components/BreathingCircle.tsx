@@ -2,13 +2,12 @@ import { useLayoutEffect, useRef } from 'react';
 import { audioTime } from '../audio';
 import { WIM_TURN } from '../engine/timeline';
 import type { Method } from '../methods';
-import type { FinalMode, Phase } from '../types';
+import type { FinalMode, MindfulnessCue, Phase } from '../types';
 
 import './BreathingCircle.css';
 
 interface Props {
   phase: Phase;
-
   seconds: number;
   /** Duração do segmento atual em s; Infinity = fase livre (count-up). */
   segmentDuration: number;
@@ -19,6 +18,16 @@ interface Props {
   paused?: boolean;
   /** Quando presente, o orbe vira um alvo grande e tocável (apnéia livre). */
   onTap?: () => void;
+  /** Orientação ativa no modo Mindfulness guiado. */
+  mindfulnessCue?: MindfulnessCue | null;
+  /** Exibe a frase do roteiro (texto ligado ou fallback de áudio indisponível). */
+  showMindfulnessText?: boolean;
+  /** Indica que o texto está ativo como fallback enquanto não há clipes de fala. */
+  mindfulnessFallbackNotice?: boolean;
+  /** Voz e texto desligados simultaneamente no Mindfulness guiado. */
+  bothGuidesOff?: boolean;
+  /** Oculta a progressão temporal visual no modo sem relógio. */
+  hideClock?: boolean;
 }
 
 const LABELS: Record<Phase, string> = {
@@ -31,7 +40,7 @@ const LABELS: Record<Phase, string> = {
   APNEA: 'Segure',
   RECOVERY_HOLD: 'Inspire fundo e segure',
   RECOVERY_RELEASE: 'Solte o ar',
-  MEDITATION: 'Meditação',
+  MEDITATION: 'Meditação livre',
   ALL_COMPLETE: '',
 };
 
@@ -56,7 +65,6 @@ const RING_LENGTH = 100;
 
 export default function BreathingCircle({
   phase,
-
   seconds,
   segmentDuration,
   segmentStart,
@@ -65,16 +73,23 @@ export default function BreathingCircle({
   medPace = 0,
   paused = false,
   onTap,
+  mindfulnessCue = null,
+  showMindfulnessText = true,
+  mindfulnessFallbackNotice = false,
+  bothGuidesOff = false,
+  hideClock = false,
 }: Props) {
   const isFree = !Number.isFinite(segmentDuration);
   const showTimer = TIMED.includes(phase);
   const isPowerNap = phase === 'MEDITATION' && finalMode === 'powernap';
+  const isMindfulness = phase === 'MEDITATION' && finalMode === 'mindfulness';
   const isWaking = isPowerNap && !isFree && segmentDuration >= 30 && seconds <= 28;
 
   const ring = useRef<SVGCircleElement>(null);
   const orb = useRef<HTMLDivElement>(null);
-  const paced = phase === 'MEDITATION' && !isPowerNap && medPace > 0;
+  const paced = phase === 'MEDITATION' && !isPowerNap && !isMindfulness && medPace > 0;
   const elapsed = isFree ? seconds : segmentDuration - seconds;
+
   useLayoutEffect(() => {
     let frame = 0;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -106,15 +121,30 @@ export default function BreathingCircle({
           fill = paced ? ease(t / medPace) : 0.42 + 0.12 * ease(t / 5);
           break;
       }
-      if (orb.current) orb.current.style.transform = 'scale(' + (reduced ? 0.6 : 0.18 + 0.82 * fill) + ')';
-      if (ring.current) ring.current.style.strokeDashoffset = String(RING_LENGTH * (1 - fraction(length)));
+      if (orb.current && !isMindfulness) {
+        orb.current.style.transform = 'scale(' + (reduced ? 0.6 : 0.18 + 0.82 * fill) + ')';
+      }
+      if (ring.current) {
+        ring.current.style.strokeDashoffset = String(RING_LENGTH * (1 - fraction(length)));
+      }
       if (!paused) frame = requestAnimationFrame(draw);
     }
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [phase, segmentDuration, segmentStart, paused, method, medPace, paced]);
+  }, [phase, segmentDuration, segmentStart, paused, method, medPace, paced, isMindfulness]);
+
   let label = LABELS[phase];
   let sublabel = onTap ? 'toque no círculo quando precisar respirar' : SUBLABELS[phase];
+  if (method === 'four' && !onTap && !paced && !isPowerNap && !isMindfulness) {
+    const sec = Number.isFinite(segmentDuration) && segmentDuration > 0 ? Math.round(segmentDuration) : 0;
+    if (phase === 'BREATHING_INHALE') {
+      sublabel = sec > 0 ? `pelo nariz, suavemente (${sec} s)` : 'pelo nariz, suavemente';
+    } else if (phase === 'HOLD_FULL') {
+      sublabel = sec > 0 ? `segure o ar com calma (${sec} s)` : 'segure o ar com calma';
+    } else if (phase === 'BREATHING_EXHALE') {
+      sublabel = sec > 0 ? `devagar pela boca (${sec} s)` : 'devagar pela boca';
+    }
+  }
   if (paced) {
     label = Math.floor(elapsed / medPace) % 2 === 0 ? 'Inspire' : 'Expire';
     sublabel = 'no seu ritmo, sem esforço';
@@ -124,7 +154,23 @@ export default function BreathingCircle({
     sublabel = isWaking ? 'volte aos poucos, sem pressa' : 'solte o corpo e descanse';
   }
 
-  const stage = (
+  const stage = isMindfulness ? (
+    <>
+      <svg
+        className={`orb-ring mindfulness-ring${hideClock ? ' is-hidden' : ''}`}
+        viewBox="0 0 100 100"
+        aria-hidden="true"
+      >
+        <circle className="orb-ring-track" cx="50" cy="50" r="47" />
+        <circle ref={ring} className="orb-ring-progress" cx="50" cy="50" r="47" pathLength={RING_LENGTH} />
+      </svg>
+      <div className="mindfulness-focus" aria-hidden="true">
+        <span className="mindfulness-aura" />
+        <span className="mindfulness-halo" />
+        <span className="mindfulness-point" />
+      </div>
+    </>
+  ) : (
     <>
       <svg className="orb-ring" viewBox="0 0 100 100" aria-hidden="true">
         <circle className="orb-ring-track" cx="50" cy="50" r="47" />
@@ -139,7 +185,10 @@ export default function BreathingCircle({
   );
 
   return (
-    <div className="breathing-circle-wrapper" data-phase={phase}>
+    <div
+      className={`breathing-circle-wrapper${isMindfulness ? ' is-mindfulness' : ''}`}
+      data-phase={phase}
+    >
       {onTap ? (
         <button
           type="button"
@@ -153,10 +202,39 @@ export default function BreathingCircle({
       ) : (
         <div className={paused ? 'orb-stage paused' : 'orb-stage'}>{stage}</div>
       )}
-      <div className="breathing-info">
-        <div className="breathing-label">{label}</div>
-        <div className="breathing-sublabel">{sublabel}</div>
-      </div>
+
+      {isMindfulness ? (
+        <div className="breathing-info mindfulness-info">
+          <div className="mindfulness-stage">{mindfulnessCue?.stage ?? 'Mindfulness guiado'}</div>
+          <div className="mindfulness-phrase-slot" aria-live="polite" aria-atomic="true">
+            {showMindfulnessText && mindfulnessCue ? (
+              <>
+                <p key={mindfulnessCue.id} className="mindfulness-phrase">
+                  {mindfulnessCue.text}
+                </p>
+                {mindfulnessFallbackNotice && (
+                  <p className="mindfulness-meta-note">
+                    Texto exibido como apoio enquanto o áudio da fala não está disponível.
+                  </p>
+                )}
+              </>
+            ) : bothGuidesOff ? (
+              <p className="mindfulness-meta-note" role="status">
+                Voz e texto estão desligados. Siga em silêncio no ponto de atenção.
+              </p>
+            ) : (
+              <p className="mindfulness-meta-note">
+                Acompanhe pela voz ou mantenha o olhar suave no ponto central.
+              </p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="breathing-info">
+          <div className="breathing-label">{label}</div>
+          <div className="breathing-sublabel">{sublabel}</div>
+        </div>
+      )}
     </div>
   );
 }

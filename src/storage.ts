@@ -5,12 +5,14 @@ import type {
   FinalSoundscape,
   MilestoneInterval,
   MilestoneStyle,
+  MindfulnessFrequency,
   NapAudioMode,
   SessionResult,
   Soundscape,
   VoiceMode,
 } from './types';
 import { DEFAULT_CONFIG } from './types';
+import { sanitizeWimFourCycles } from './methods';
 
 const CONFIG_KEY = 'breathing.config.v1';
 const HISTORY_KEY = 'breathing.history.v1';
@@ -22,11 +24,50 @@ const VOICE_MODES: VoiceMode[] = ['always', 'intro', 'off'];
 const BREATH_GUIDES: BreathGuideStyle[] = ['breath', 'off'];
 const MILESTONE_INTERVALS: MilestoneInterval[] = [0, 5, 10];
 const MILESTONE_STYLES: MilestoneStyle[] = ['bell', 'voice', 'both'];
-const FINAL_MODES: FinalMode[] = ['meditation', 'powernap'];
+const FINAL_MODES: FinalMode[] = ['meditation', 'mindfulness', 'powernap'];
 const NAP_AUDIO_MODES: NapAudioMode[] = ['none', 'binaural_nap', 'bilateral', 'binaural_bilateral', 'isochronic'];
+const MINDFULNESS_FREQUENCIES: MindfulnessFrequency[] = ['low', 'moderate', 'high'];
 
 function num(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/**
+ * Mescla uma configuração parcial/legada sobre `DEFAULT_CONFIG` e sanitiza
+ * todos os campos persistidos (inclusive rotinas antigas e ajustes de mindfulness).
+ */
+export function sanitizeConfig(parsed?: Partial<ExerciseConfig> | null): ExerciseConfig {
+  if (!parsed || typeof parsed !== 'object') return DEFAULT_CONFIG;
+  const cfg: ExerciseConfig = { ...DEFAULT_CONFIG, ...parsed };
+  if (!Array.isArray(cfg.apneaTimesSeconds) || cfg.apneaTimesSeconds.length === 0) {
+    cfg.apneaTimesSeconds = DEFAULT_CONFIG.apneaTimesSeconds;
+  }
+  // Sem clamp nos campos de tempo: valores fora das faixas da UI são
+  // úteis para testes rápidos (ver .claude/skills/verify).
+  cfg.rounds = Math.max(1, Math.round(num(cfg.rounds, DEFAULT_CONFIG.rounds)));
+  cfg.ambienceVolume = Math.max(0, Math.min(1, num(cfg.ambienceVolume, DEFAULT_CONFIG.ambienceVolume)));
+  if (!SOUNDSCAPES.includes(cfg.soundscape)) cfg.soundscape = DEFAULT_CONFIG.soundscape;
+  if (!FINAL_SOUNDSCAPES.includes(cfg.finalSoundscape)) cfg.finalSoundscape = DEFAULT_CONFIG.finalSoundscape;
+  if (!VOICE_MODES.includes(cfg.voice)) cfg.voice = DEFAULT_CONFIG.voice;
+  cfg.phaseSecondCount = bool(cfg.phaseSecondCount, DEFAULT_CONFIG.phaseSecondCount);
+  if (!BREATH_GUIDES.includes(cfg.breathGuide)) cfg.breathGuide = DEFAULT_CONFIG.breathGuide;
+  if (!MILESTONE_INTERVALS.includes(cfg.milestoneInterval)) cfg.milestoneInterval = DEFAULT_CONFIG.milestoneInterval;
+  if (!MILESTONE_STYLES.includes(cfg.milestoneStyle)) cfg.milestoneStyle = DEFAULT_CONFIG.milestoneStyle;
+  if (!FINAL_MODES.includes(cfg.finalMode)) cfg.finalMode = DEFAULT_CONFIG.finalMode;
+  if (!NAP_AUDIO_MODES.includes(cfg.napAudio)) cfg.napAudio = DEFAULT_CONFIG.napAudio;
+  if (!MINDFULNESS_FREQUENCIES.includes(cfg.mindfulnessFrequency)) {
+    cfg.mindfulnessFrequency = DEFAULT_CONFIG.mindfulnessFrequency;
+  }
+  cfg.mindfulnessVoice = bool(cfg.mindfulnessVoice, DEFAULT_CONFIG.mindfulnessVoice);
+  cfg.mindfulnessText = bool(cfg.mindfulnessText, DEFAULT_CONFIG.mindfulnessText);
+  cfg.mindfulnessVolume = Math.max(0, Math.min(1, num(cfg.mindfulnessVolume, DEFAULT_CONFIG.mindfulnessVolume)));
+  cfg.mindfulnessBell = bool(cfg.mindfulnessBell, DEFAULT_CONFIG.mindfulnessBell);
+  cfg.wimFourCycles = sanitizeWimFourCycles(cfg.wimFourCycles);
+  return cfg;
 }
 
 export function loadConfig(): ExerciseConfig {
@@ -34,24 +75,7 @@ export function loadConfig(): ExerciseConfig {
     const raw = localStorage.getItem(CONFIG_KEY);
     if (!raw) return DEFAULT_CONFIG;
     const parsed = JSON.parse(raw) as Partial<ExerciseConfig>;
-    // Mescla sobre os defaults para tolerar configs de versões antigas.
-    const cfg: ExerciseConfig = { ...DEFAULT_CONFIG, ...parsed };
-    if (!Array.isArray(cfg.apneaTimesSeconds) || cfg.apneaTimesSeconds.length === 0) {
-      cfg.apneaTimesSeconds = DEFAULT_CONFIG.apneaTimesSeconds;
-    }
-    // Sem clamp nos campos de tempo: valores fora das faixas da UI são
-    // úteis para testes rápidos (ver .claude/skills/verify).
-    cfg.rounds = Math.max(1, Math.round(num(cfg.rounds, DEFAULT_CONFIG.rounds)));
-    cfg.ambienceVolume = Math.max(0, Math.min(1, num(cfg.ambienceVolume, DEFAULT_CONFIG.ambienceVolume)));
-    if (!SOUNDSCAPES.includes(cfg.soundscape)) cfg.soundscape = DEFAULT_CONFIG.soundscape;
-    if (!FINAL_SOUNDSCAPES.includes(cfg.finalSoundscape)) cfg.finalSoundscape = DEFAULT_CONFIG.finalSoundscape;
-    if (!VOICE_MODES.includes(cfg.voice)) cfg.voice = DEFAULT_CONFIG.voice;
-    if (!BREATH_GUIDES.includes(cfg.breathGuide)) cfg.breathGuide = DEFAULT_CONFIG.breathGuide;
-    if (!MILESTONE_INTERVALS.includes(cfg.milestoneInterval)) cfg.milestoneInterval = DEFAULT_CONFIG.milestoneInterval;
-    if (!MILESTONE_STYLES.includes(cfg.milestoneStyle)) cfg.milestoneStyle = DEFAULT_CONFIG.milestoneStyle;
-    if (!FINAL_MODES.includes(cfg.finalMode)) cfg.finalMode = DEFAULT_CONFIG.finalMode;
-    if (!NAP_AUDIO_MODES.includes(cfg.napAudio)) cfg.napAudio = DEFAULT_CONFIG.napAudio;
-    return cfg;
+    return sanitizeConfig(parsed);
   } catch {
     return DEFAULT_CONFIG;
   }

@@ -6,6 +6,7 @@ import {
   resolveRetention,
   restartApnea,
   restartBreathing,
+  restartMeditation,
   restartRecovery,
   segmentIndexAt,
 } from './timeline';
@@ -158,5 +159,194 @@ describe('restart helpers', () => {
     expect(segs[0]).toMatchObject({ phase: 'RECOVERY_HOLD', round: 0, start: 200, end: 215 });
     const release = segs.find((s) => s.phase === 'RECOVERY_RELEASE')!;
     expect(release).toMatchObject({ start: 215, end: 217 });
+  });
+
+  it('builds standalone and post-breathing mindfulness timelines through buildEnding', () => {
+    const standalone = buildTimeline(
+      {
+        ...baseConfig,
+        method: 'none',
+        finalMode: 'mindfulness',
+        prepSeconds: 5,
+        meditationSeconds: 600,
+      },
+      10,
+    );
+    expect(standalone.map((s) => s.phase)).toEqual(['PREPARE', 'MEDITATION', 'ALL_COMPLETE']);
+    expect(standalone[1]).toMatchObject({ start: 15, end: 615, countUp: false });
+    expect(standalone[2]).toMatchObject({ start: 615, end: 615 });
+
+    const direct = buildTimeline(
+      {
+        ...baseConfig,
+        method: 'none',
+        finalMode: 'mindfulness',
+        prepSeconds: 0,
+        meditationSeconds: 180,
+      },
+      20,
+    );
+    expect(direct.map((s) => s.phase)).toEqual(['MEDITATION', 'ALL_COMPLETE']);
+    expect(direct[0]).toMatchObject({ start: 20, end: 200 });
+
+    const afterBreathing = buildTimeline(
+      {
+        ...baseConfig,
+        method: 'coherent',
+        rounds: 1,
+        breathsPerRound: 2,
+        breathPaceMs: 5000,
+        exhaleMs: 5000,
+        prepSeconds: 5,
+        finalMode: 'mindfulness',
+        meditationSeconds: 300,
+      },
+      0,
+    );
+    const mindfulnessSeg = afterBreathing.find((s) => s.phase === 'MEDITATION')!;
+    expect(mindfulnessSeg).toMatchObject({ start: 25, end: 325 });
+    expect(afterBreathing.at(-1)).toMatchObject({ phase: 'ALL_COMPLETE', start: 325 });
+
+    const restarted = restartMeditation(
+      { ...baseConfig, finalMode: 'mindfulness', meditationSeconds: 600 },
+      50,
+    );
+    expect(restarted.map((s) => s.phase)).toEqual(['MEDITATION', 'ALL_COMPLETE']);
+    expect(restarted[0]).toMatchObject({ start: 50, end: 650 });
+  });
+});
+
+describe('Wim Hof -> 4-7-8 -> Mindfulness transition sequence', () => {
+  const sequenceConfig: ExerciseConfig = {
+    ...baseConfig,
+    method: 'wim',
+    rounds: 2,
+    breathsPerRound: 2,
+    breathPaceMs: 2000,
+    exhaleMs: 2000,
+    apneaTimesSeconds: [30, 45],
+    recoveryHoldSeconds: 15,
+    prepSeconds: 5,
+    finalMode: 'mindfulness',
+    meditationSeconds: 300,
+    wimFourCycles: 4,
+  };
+
+  it('inserts N cycles of 4-7-8 (+19s/cycle, no repeated PREPARE) between final Wim recovery release and Mindfulness', () => {
+    const withoutFour = buildTimeline({ ...sequenceConfig, wimFourCycles: 0 }, 10);
+    const withFour = buildTimeline(sequenceConfig, 10);
+
+    // Sem preparo repetido: exatamente um PREPARE no início
+    expect(withFour.filter((s) => s.phase === 'PREPARE')).toHaveLength(1);
+
+    // Estimativa aumenta exatamente +19s por ciclo (4 * 19 = 76s)
+    expect(withFour.at(-1)!.start - withoutFour.at(-1)!.start).toBeCloseTo(4 * 19, 8);
+
+    // Etapas 4-7-8 preenchidas com method: 'four', breath 1..4, preservando índice de round Wim (rounds - 1 = 1)
+    const fourSegs = withFour.filter((s) => s.method === 'four');
+    expect(fourSegs).toHaveLength(4 * 3);
+    expect(fourSegs.every((s) => s.round === 1)).toBe(true);
+
+    const lastRelease = withFour.filter((s) => s.phase === 'RECOVERY_RELEASE').at(-1)!;
+    expect(fourSegs[0]).toMatchObject({
+      phase: 'BREATHING_INHALE',
+      round: 1,
+      breath: 1,
+      method: 'four',
+      start: lastRelease.end,
+      end: lastRelease.end + 4,
+    });
+    expect(fourSegs[1]).toMatchObject({
+      phase: 'HOLD_FULL',
+      round: 1,
+      breath: 1,
+      method: 'four',
+      start: lastRelease.end + 4,
+      end: lastRelease.end + 11,
+    });
+    expect(fourSegs[2]).toMatchObject({
+      phase: 'BREATHING_EXHALE',
+      round: 1,
+      breath: 1,
+      method: 'four',
+      start: lastRelease.end + 11,
+      end: lastRelease.end + 19,
+    });
+
+    // Último ciclo 4-7-8 (breath: 4) emenda direto no Mindfulness sem lacuna
+    const lastFour = fourSegs.at(-1)!;
+    expect(lastFour).toMatchObject({ phase: 'BREATHING_EXHALE', breath: 4, method: 'four' });
+    const meditation = withFour.find((s) => s.phase === 'MEDITATION')!;
+    expect(meditation.start).toBeCloseTo(lastFour.end, 8);
+    expect(meditation.end - meditation.start).toBe(300);
+    expect(meditation.method).toBeUndefined();
+
+    // Segmentos Wim Hof preservam índices originais e sem method='four'
+    const wimApneas = withFour.filter((s) => s.phase === 'APNEA');
+    expect(wimApneas.map((s) => s.round)).toEqual([0, 1]);
+    expect(wimApneas.every((s) => s.method === undefined)).toBe(true);
+  });
+
+  it('activates only when method is wim + finalMode is mindfulness + meditationSeconds > 0 + wimFourCycles in 1..12', () => {
+    const inactiveCases: Partial<ExerciseConfig>[] = [
+      { wimFourCycles: 0 },
+      { wimFourCycles: undefined },
+      { wimFourCycles: -2 },
+      { method: 'box' },
+      { method: 'four' },
+      { method: 'none' },
+      { finalMode: 'meditation' },
+      { finalMode: 'powernap' },
+      { meditationSeconds: 0 },
+      { meditationSeconds: UNLIMITED_MEDITATION },
+    ];
+
+    for (const patch of inactiveCases) {
+      const segs = buildTimeline({ ...sequenceConfig, ...patch }, 0);
+      expect(segs.filter((s) => s.method === 'four')).toHaveLength(0);
+    }
+
+    // Clamping de wimFourCycles > 12 para 12 ciclos (+12 * 19 = 228s)
+    const clamped = buildTimeline({ ...sequenceConfig, wimFourCycles: 20 }, 0);
+    expect(clamped.filter((s) => s.method === 'four')).toHaveLength(12 * 3);
+    expect(clamped.filter((s) => s.method === 'four').at(-1)?.breath).toBe(12);
+  });
+
+  it('automatically transitions into 4-7-8 -> Mindfulness after resolving free retention on the final round', () => {
+    const freeCfg: ExerciseConfig = {
+      ...sequenceConfig,
+      rounds: 2,
+      retentionMode: 'countup',
+      wimFourCycles: 3,
+    };
+
+    const initial = buildTimeline(freeCfg, 0);
+    expect(initial.at(-1)).toMatchObject({ phase: 'APNEA', round: 0, end: Infinity });
+
+    // Resolve round 0 -> ainda NÃO insere 4-7-8; vai para round 1
+    const afterRound0 = resolveRetention(freeCfg, initial, initial.at(-1)!.start + 25);
+    expect(afterRound0.filter((s) => s.method === 'four')).toHaveLength(0);
+    expect(afterRound0.at(-1)).toMatchObject({ phase: 'APNEA', round: 1, end: Infinity });
+
+    // Resolve round 1 (final) -> recuperação -> soltar -> 3 ciclos 4-7-8 -> Mindfulness -> ALL_COMPLETE
+    const afterRound1 = resolveRetention(freeCfg, afterRound0, afterRound0.at(-1)!.start + 40);
+    const fourSegs = afterRound1.filter((s) => s.method === 'four');
+    expect(fourSegs).toHaveLength(3 * 3);
+    expect(fourSegs.map((s) => s.breath)).toEqual([1, 1, 1, 2, 2, 2, 3, 3, 3]);
+    expect(afterRound1.slice(-2).map((s) => s.phase)).toEqual(['MEDITATION', 'ALL_COMPLETE']);
+    expect(afterRound1.find((s) => s.phase === 'MEDITATION')!.start).toBeCloseTo(fourSegs.at(-1)!.end, 8);
+  });
+
+  it('keeps restartRecovery/restartRelease on final round flowing into 4-7-8, while restartMeditation jumps straight to Mindfulness', () => {
+    const fromRecovery = restartRecovery(sequenceConfig, 1, 500);
+    expect(fromRecovery[0]).toMatchObject({ phase: 'RECOVERY_HOLD', round: 1, start: 500 });
+    expect(fromRecovery[1]).toMatchObject({ phase: 'RECOVERY_RELEASE', round: 1 });
+    expect(fromRecovery[2]).toMatchObject({ phase: 'BREATHING_INHALE', method: 'four', breath: 1 });
+    expect(fromRecovery.filter((s) => s.method === 'four')).toHaveLength(4 * 3);
+    expect(fromRecovery.at(-2)?.phase).toBe('MEDITATION');
+
+    const directMindfulness = restartMeditation(sequenceConfig, 500);
+    expect(directMindfulness.map((s) => s.phase)).toEqual(['MEDITATION', 'ALL_COMPLETE']);
+    expect(directMindfulness.filter((s) => s.method === 'four')).toHaveLength(0);
   });
 });

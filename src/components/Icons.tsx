@@ -75,3 +75,45 @@ export function IconPlayPreview() {
     </svg>
   );
 }
+
+export function IconFullscreen() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" {...stroke} aria-hidden="true">
+      <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+      <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+      <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+      <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+export function IconExitFullscreen() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" {...stroke} aria-hidden="true">
+      <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+      <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+      <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+      <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+    </svg>
+  );
+}
+
+export function IconClock() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" {...stroke} aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+export function IconClockOff() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" {...stroke} aria-hidden="true">
+      <path d="M3 3l18 18" />
+      <path d="M12 7v5" />
+      <path d="M6.2 6.2A9 9 0 0 0 17.8 17.8" />
+      <path d="M9 3.5a9 9 0 0 1 11.5 11.5" />
+    </svg>
+  );
+}

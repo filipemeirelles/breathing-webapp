@@ -16,7 +16,8 @@
   transition: opacity 2s ease;
 }
 
-.exercise-page.nap-dim .exercise-header:hover {
+.exercise-page.nap-dim .exercise-header:hover,
+.exercise-page.nap-dim .exercise-header:focus-within {
   opacity: 0.95;
 }
 
@@ -358,6 +359,11 @@
   user-select: none;
   touch-action: manipulation;
 }
+.icon-btn.is-active-control {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
 .immersion-toggle:not(:focus-visible) {
   position: absolute;
   width: 1px;
@@ -373,12 +379,87 @@
   padding: 12px;
   border-radius: 10px;
 }
-.exercise-page.immersive :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
+.exercise-page.clock-hidden .practice-stats {
+  opacity: 0;
   visibility: hidden;
   pointer-events: none;
 }
+.exercise-page.immersive :is(.practice-stats, .breathing-sublabel) {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Controles permanecem na ordem de foco e reaparecem ao receberem foco por teclado. */
+.exercise-page.immersive :is(.exercise-header, .action-slot) {
+  opacity: 0;
+}
+.exercise-page.immersive :is(.exercise-header, .action-slot):hover,
+.exercise-page.immersive :is(.exercise-header, .action-slot):focus-within,
+.exercise-page.immersive:has(.exercise-header :focus-visible, .action-slot :focus-visible)
+  :is(.exercise-header, .action-slot) {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
 .exercise-page.immersive[data-phase='APNEA'] .breathing-sublabel {
   visibility: visible;
+}
+.exercise-page.is-mindfulness .exercise-main .breathing-circle-wrapper {
+  --stage: min(62vw, 248px, calc(100dvh - 420px - var(--safe-top) - var(--safe-bottom)));
+}
+.mindfulness-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.mindfulness-finish-btn {
+  min-height: 44px;
+  padding: 0 22px;
+  font-size: 0.9rem;
+}
+.pause-mindfulness-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--border);
+}
+.pause-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.pause-chip {
+  min-height: 42px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.pause-chip.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.pause-warning {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #f4d19b;
+  background: rgba(244, 209, 155, 0.1);
+  border: 1px solid rgba(244, 209, 155, 0.28);
+  border-radius: 10px;
+  padding: 8px 10px;
+  text-align: center;
+}
+@media (max-height: 650px) {
+  .exercise-page.is-mindfulness .exercise-main .breathing-circle-wrapper {
+    --stage: clamp(132px, calc(100dvh - 340px), 196px);
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .exercise-page:not(.nap-dim) :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
@@ -387,7 +468,7 @@
       visibility 0.18s;
   }
   .exercise-page.immersive:not(.nap-dim)
-    :is(.exercise-header, .practice-stats, .action-slot, .breathing-sublabel) {
+    :is(.practice-stats, .breathing-sublabel) {
     opacity: 0;
   }
   .exercise-page.immersive[data-phase='APNEA'] .breathing-sublabel {
